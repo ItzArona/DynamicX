@@ -1,0 +1,9 @@
+node_modules/
+dist/
+target/
+.mcbuild/
+MinecraftBE-Resources/
+*.log
+.env
+playwright-report/
+test-results/
