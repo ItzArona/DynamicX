@@ -2,7 +2,7 @@
 
 ## 工具链
 
-源码开发需要 Node.js **24+**、npm、Rust stable 与对应平台的 C/C++ 链接工具。单文件分发的使用者无需安装这些开发工具。
+源码开发需要 Node.js **24.7.0+**、npm、Rust stable 与对应平台的 C/C++ 链接工具。单文件分发的使用者无需安装这些开发工具。
 
 ```sh
 npm ci
@@ -92,7 +92,7 @@ cargo run -p dynamicx-engine --example verify_leveldb -- /temporary/world-copy/d
 
 ## 引擎调试
 
-源码默认使用 `target/release/dynamicx-engine`，不存在时回退 debug。可设置 `DYNAMICX_ENGINE` 指向调试原生程序，或 `DYNAMICX_ENGINE_WASM` 指向已构建的 Wasm；这些是开发选项。单文件产物直接使用内嵌 Wasm。
+源码默认使用 `target/release/dynamicx-engine`，不存在时回退 debug。可设置 `DYNAMICX_ENGINE` 指向调试原生程序，或 `DYNAMICX_ENGINE_WASM` 指向已构建的 Wasm；这些是开发选项。单文件产物直接使用内嵌 Wasm。分发产物限制 inspector 和运行参数注入；源码开发不施加这类限制，可以使用常规 Node / 浏览器调试工具。
 
 Wasm ABI 和内存边界见 [crates/engine/WASM.md](../crates/engine/WASM.md)。项目提交位于服务层，引擎错误不能产生部分持久化结果。方块是否可用由目标版本目录决定，缺失模型材质单独报告，不应通过修改版本目录来处理渲染缺失。
 
@@ -101,3 +101,9 @@ Wasm ABI 和内存边界见 [crates/engine/WASM.md](../crates/engine/WASM.md)。
 源码注释记录代码本身不易表达的设计理由、适用范围、需求和注意点，例如资源归属、失败后的原子性、NBT 空值含义，以及 ABI 的内存所有权。能从函数名、类型和相邻语句直接读出的处理步骤无需再逐行解释。
 
 修改相关代码时同步核对这些约束。二进制格式、指令偏移、特殊字段编码等约定需要保留依据；构建经过、会话计划和临时验收结果不写入源码注释。
+
+## 维护许可与构建保护
+
+DynamicX 自有部分采用保留所有权利声明，见 [LICENSE](../LICENSE)；第三方组件保持各自许可。新增或更新依赖时，检查构建生成的 `THIRD-PARTY-NOTICES.txt`，确认内嵌 `--licenses` 输出与归档中的两份法律文件完整。服务与浏览器主 bundle 中的 npm 依赖也会随 bundle 混淆；独立的 Three.js vendor chunk 仅压缩。Wasm 会剥离全部自定义节，包括名称、调试信息和 producers 元数据。第三方版权与许可证正文独立保留，混淆和剥离不能替代这些许可要求。
+
+加密封装、临时签名、摘要校验与混淆的范围见 [PACKAGING.md](PACKAGING.md)。修改相关代码时，注释应解释载荷格式、密钥生命周期、校验顺序和失败边界，避免“无法逆向”等无依据保证。临时 Ed25519 私钥不得写入测试日志、构建信息或 artifact。

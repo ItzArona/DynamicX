@@ -22,6 +22,8 @@ Rust 核心是无文件访问需求的纯计算模块。单文件分发使用 No
 
 SEA 同时内嵌 Node.js 运行时、TypeScript 服务和 WebUI，不内嵌有版权的 Minecraft 材质或用户数据。二进制默认以实际可执行文件目录为应用根目录，数据落在旁边的 `.dynamicx/`；参数由 `runtime.ts` 统一解析，源码模式根目录由模块路径确定。`--print-paths` 不创建目录。开发模式可指定原生或 Wasm 引擎路径，单文件始终使用内嵌 Wasm。
 
+SEA 载荷在构建时通过 AES-256-GCM 加密，启动时在内存中解包，校验临时 Ed25519 签名与摘要。签名私钥不落盘，解密所需材料随可执行文件内嵌；这提供载荷完整性检查和分析成本提升，不提供外部发行人身份认证。服务、bootstrap 与浏览器 JavaScript bundle 经混淆，包含打包进来的 npm 依赖；独立的 Three.js vendor chunk 仅压缩。Wasm 全部自定义节被剥离，不生成 source maps；第三方版权与许可证正文独立保留。源码开发保留正常调试能力。保护格式与第三方许可保留要求见 [PACKAGING.md](PACKAGING.md)。
+
 ## 协议边界
 
 原生引擎的 NDJSON 和 Wasm ABI 共用 JSON 请求 `{id,op,project,args}`，响应为 `{id,ok,result,project?,error?}`。`id` 用于关联请求，失败响应不包含变更后的项目。方块坐标使用整数 `[x,y,z]`，状态保留 string / int / bool，NBT 使用 `{type,value}` 保留类型。Wasm 的内存所有权与故障处理见 [WASM.md](../crates/engine/WASM.md)。

@@ -67,3 +67,7 @@ Windows 的 `command` 使用 `dynamicx.exe` 绝对路径。路径与端口选项
 [使用与资源](docs/USAGE.md) · [55 个 MCP 工具](docs/TOOLS.md) · [开发与测试](docs/DEVELOPMENT.md) · [单文件打包](docs/PACKAGING.md) · [架构与协议](docs/ARCHITECTURE.md)
 
 Mojang / Microsoft 的原版资源不随源码、构建产物或世界导出分发；用户显式启用的 Addon 按其授权随世界打包。本项目不是 Mojang 或 Microsoft 官方产品。
+
+## 版权与许可
+
+Copyright 2026 ItzArona. **All rights reserved.** DynamicX 自有代码与素材保留所有权利，具体条款见 [LICENSE](LICENSE)。第三方组件保留各自版权与许可证；分发包附带 `THIRD-PARTY-NOTICES.txt`，也可运行 `dynamicx --licenses` 查看完整许可文本。

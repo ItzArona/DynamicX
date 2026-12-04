@@ -76,7 +76,7 @@ jobs:
         run: npm run build:binary
       - name: Smoke test standalone executable
         run: npm run test:binary
-      - name: Verify output checksums and metadata
+      - name: Verify checksums, protection metadata and license texts
         shell: bash
         env:
           EXPECTED_PLATFORM: ${{ matrix.platform }}
@@ -96,19 +96,35 @@ jobs:
           assert.equal(info.arch, process.env.EXPECTED_ARCH);
           assert.equal(info.bytes, bytes.length);
           assert.equal(info.engine, 'Rust WebAssembly');
+          assert.deepEqual(info.protection, {
+            format: 1,
+            encryption: 'AES-256-GCM',
+            signature: 'Ed25519',
+            javascript: 'obfuscated',
+            wasm: 'custom-sections-stripped',
+            sourceMaps: false
+          });
+          const license = readFileSync('dist/LICENSE', 'utf8');
+          const notices = readFileSync('dist/THIRD-PARTY-NOTICES.txt', 'utf8');
+          assert(license.trim().length > 0, 'DynamicX license body is missing');
+          assert(notices.trim().length > 0, 'Third-party notice body is missing');
+          assert.match(license, /Copyright\s+2026\s+ItzArona/i);
+          assert.match(license, /All rights reserved/i);
+          assert.match(notices, /copyright|license|permission/i);
+          assert.equal(license, readFileSync('LICENSE', 'utf8'), 'Packaged DynamicX license differs from the source');
           JS
       - name: Package Linux or macOS executable
         if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p target/release-assets
-          tar -czf "target/release-assets/${{ matrix.artifact }}.tar.gz" -C dist dynamicx dynamicx.sha256 build-info.json
+          tar -czf "target/release-assets/${{ matrix.artifact }}.tar.gz" -C dist dynamicx dynamicx.sha256 build-info.json LICENSE THIRD-PARTY-NOTICES.txt
       - name: Package Windows executable
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path target/release-assets | Out-Null
-          Compress-Archive -Path dist/dynamicx.exe,dist/dynamicx.exe.sha256,dist/build-info.json -DestinationPath 'target/release-assets/${{ matrix.artifact }}.zip' -Force
+          Compress-Archive -Path dist/dynamicx.exe,dist/dynamicx.exe.sha256,dist/build-info.json,dist/LICENSE,dist/THIRD-PARTY-NOTICES.txt -DestinationPath 'target/release-assets/${{ matrix.artifact }}.zip' -Force
       - name: Checksum release archive
         shell: bash
         run: |
@@ -122,7 +138,7 @@ jobs:
             writeFileSync(`${directory}/${name}.sha256`, `${hash}  ${name}\n`);
           }
           JS
-      - name: Upload executable, manifest and checksums
+      - name: Upload executable, legal texts, manifest and checksums
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}

@@ -1,11 +1,13 @@
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { realpathSync } from 'node:fs';
-import { getAsset, getAssetKeys, isSea } from 'node:sea';
+import { readFileSync, realpathSync } from 'node:fs';
+import { isSea } from 'node:sea';
 
 export const embedded = isSea();
 export const applicationVersion = '0.1.0';
-const assetKeys = embedded ? new Set(getAssetKeys()) : new Set<string>();
+type Payload = {get:(key:string)=>Buffer|undefined};
+const payload = (globalThis as typeof globalThis & {[key:symbol]:Payload|undefined})[Symbol.for('dynamicx.payload')];
+if(embedded&&!payload)throw new Error('Protected payload was not initialized');
 
 export function applicationRoot() {
   return embedded ? dirname(realpathSync(process.execPath)) : resolve(fileURLToPath(new URL('../../../', import.meta.url)));
@@ -17,7 +19,7 @@ export function runtimeOptions(args = process.argv.slice(2), env = process.env) 
   for(let index=0;index<args.length;index++) {
     const flag=args[index];
     if(flag==='--http'||flag==='--stdio'){mode=flag==='--stdio'?'stdio':'http';continue;}
-    if(['--help','-h','--version','--print-config','--print-paths'].includes(flag))continue;
+    if(['--help','-h','--version','--licenses','--print-config','--print-paths'].includes(flag))continue;
     if(!['--port','--data-dir','--resources'].includes(flag))throw new Error(`未知参数 ${flag}；使用 --help 查看用法`);
     const value=args[++index];if(!value||value.startsWith('--'))throw new Error(`${flag} 需要一个值`);
     if(flag==='--port')port=value;else if(flag==='--data-dir')data=value;else resources=value;
@@ -27,7 +29,11 @@ export function runtimeOptions(args = process.argv.slice(2), env = process.env) 
   return {root,data:localPath(root,data),port:number,mode,resources:resources?localPath(root,resources):join(root,'MinecraftBE-Resources')};
 }
 export function embeddedAsset(key:string):Buffer|undefined {
-  return assetKeys.has(key)?Buffer.from(getAsset(key)):undefined;
+  return embedded?payload!.get(key):undefined;
+}
+export function licenseText() {
+  if(embedded)return ['legal/LICENSE','legal/THIRD-PARTY-NOTICES.txt'].map(key=>embeddedAsset(key)!.toString('utf8')).join('\n\n');
+  return readFileSync(join(applicationRoot(),'LICENSE'),'utf8')+'\n源码依赖保留各自的 LICENSE / NOTICE；完整发行声明由 npm run build:binary 收集。\n';
 }
 export function mcpConfiguration(options = runtimeOptions([])) {
   const command = embedded ? realpathSync(process.execPath) : process.execPath;

@@ -2,7 +2,8 @@
 name = "dynamicx-engine"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license-file = "../../LICENSE"
+publish = false
 description = "Bounded sparse Bedrock building engine and little-endian NBT codec"
 
 [lib]

@@ -25,9 +25,9 @@ try{
   await run('cargo',['test','--workspace']);
   await run('cargo',['build','-p','dynamicx-engine']);
   await run(process.execPath,[join(root,'scripts','build-wasm.mjs')]);
-  const files=(await readdir(join(root,'tests'))).filter(file=>file.endsWith('.test.ts')).sort().map(file=>join(root,'tests',file));
+  const files=(await readdir(join(root,'tests'))).filter(file=>/\.test\.(ts|mjs)$/.test(file)).sort().map(file=>join(root,'tests',file));
   if(!files.length)throw new Error('No TypeScript test files found.');
-  process.stdout.write(`Running ${files.length} TypeScript test files with explicit paths.\n`);
+  process.stdout.write(`Running ${files.length} JavaScript / TypeScript test files with explicit paths.\n`);
   await run(process.execPath,['--import','tsx','--test',...files]);
 }catch(error){process.stderr.write(`Tests failed: ${error.stack||error}\n`);process.exitCode=1;}
 finally{if(generatedRoot)await rm(generatedRoot,{recursive:true,force:true,maxRetries:5,retryDelay:100});}

@@ -24,6 +24,7 @@ DynamicX/
 | `--resources ./MinecraftBE-Resources` | 官方资源所在目录 |
 | `--print-config` | 输出当前可执行文件的 MCP 配置 |
 | `--print-paths` | 查看实际应用根目录、数据、资源、端口与运行模式 |
+| `--licenses` | 输出内嵌的 DynamicX 与第三方许可正文 |
 | `--version` / `--help` | 查看版本或用法 |
 
 `DYNAMICX_PORT`、`DYNAMICX_DATA`、`DYNAMICX_RESOURCES` 提供对应默认值，命令行参数优先。不读取旧品牌名称的环境变量、数据或配置。
@@ -122,3 +123,9 @@ NBT 使用 `{type,value}`，例如：
 `.mcstructure` 使用 Bedrock 小端未压缩 NBT 格式 1，支持状态、调色板、方块实体及可选实体。`.mcworld` 包含原生 LevelDB 日志 / MANIFEST / CURRENT、子区块、`level.dat`、实体数据和结构备份，并非修改文件后缀。世界高度 `-64..319`，最多 4096 个占用区块；总边界超过结构体积限制时省略额外结构备份，数据库仍保留建筑。
 
 当前模型不支持独立第二层流体 / 含水数据，无法无损表达的导入会失败。目录检查不是完整 Bedrock 状态注册表，独立 NBT / LevelDB 测试也不代替官方运行时。**最终导入、方块状态、红石、命令和实体行为须在目标 Minecraft 中验收。**
+
+## 许可文本
+
+DynamicX 自有部分为 Copyright 2026 ItzArona，All rights reserved，条款见仓库 [LICENSE](../LICENSE) 或分发包同名文件。第三方组件继续适用各自的版权与许可证，正文收录在 `THIRD-PARTY-NOTICES.txt`。单文件提供 `dynamicx --licenses`，可在没有旁边文档副本时读取内嵌许可。
+
+分发产物的保护不需要在线激活或许可服务器。维护者需要了解的加密、混淆与完整性校验边界见[打包文档](PACKAGING.md)。

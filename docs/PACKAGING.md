@@ -8,7 +8,7 @@ DynamicX 使用 Node.js SEA（Single Executable Application），内嵌打包后
 
 ## 本机构建
 
-需要 Node.js 24+、Rust stable、npm 和本平台链接工具：
+需要 Node.js 24.7.0+、Rust stable、npm 和本平台链接工具：
 
 ```sh
 npm ci
@@ -23,9 +23,40 @@ npm run test:binary
 | --- | --- |
 | `dist/dynamicx` 或 `dist/dynamicx.exe` | 平台可执行文件 |
 | 对应的 `.sha256` | 可执行文件 SHA-256 |
-| `dist/build-info.json` | 版本、平台、架构、Node 版本、大小和摘要 |
+| `dist/build-info.json` | 版本、平台、架构、Node 版本、大小、摘要和保护格式 |
+| `dist/LICENSE` | DynamicX 自有代码与素材的保留所有权利声明 |
+| `dist/THIRD-PARTY-NOTICES.txt` | 随产物提供的第三方版权与许可证正文 |
 
 对同一个目录的 `build:binary` 应串行运行；不同操作系统 / 架构应使用各自原生运行环境。CI 不通过给构建脚本传平台名称来假装交叉编译。
+
+## 打包保护与信任边界
+
+单文件构建对应用载荷使用 **AES-256-GCM** 加密，在运行时内存中解包并检查完整性。每次构建生成一对临时 **Ed25519** 密钥，对载荷签名并检查摘要；签名私钥只在构建进程内存中使用，不写入产物、构建目录或 CI artifact。需要解密的数据和密钥材料随可执行文件分发，因此有能力分析或控制本机进程的人仍可提取它们。
+
+构建阶段混淆 DynamicX 服务 bundle、启动 bootstrap 和浏览器 JavaScript bundle，其中打包进来的 npm 依赖也会一起混淆；独立的 Three.js vendor chunk 仅压缩。Wasm 会剥离全部自定义节，包括名称、调试信息和 producers 元数据；产物不包含 source maps。第三方版权与许可证正文独立保留。网页执行仍需要向本机浏览器提供 JavaScript；混淆不使浏览器代码成为不可获取的数据。Wasm 自定义节剥离不等于隐藏其指令或接口。
+
+SEA 配置使用 `execArgvExtension: 'none'`，不接受通过 `NODE_OPTIONS` 注入运行参数；单文件启动同时拒绝 inspector 调试参数。Unix 分发产物还通过 `--disable-sigusr1` 关闭 Node 的 `SIGUSR1` 调试挂钩，并处理该信号以保持服务运行。这些限制只作用于分发产物，源码开发仍可正常调试。维护启动校验时应保留这一区分，避免影响开发者定位问题。
+
+这些保护提高直接分析和修改载荷的成本，并能发现受校验内容的变化；**它们不是发行人身份代码签名，也不是强许可证认证或不可破解保证**。内嵌解密密钥与校验逻辑本身可以被提取或修改，攻击者控制整个可执行文件后也能替换信任链。每次构建的临时签名不证明发行人身份；macOS 临时签名同样不代替 Apple 公证。归档和可执行文件的 SHA-256 用于核对字节一致性，不能单独证明发布来源。
+
+保护不引入在线激活、联网授权、设备绑定或许可服务器，也不加密用户项目来控制其使用。每次构建使用随机保护材料，因此不应预期两次构建逐字节相同。
+
+`build-info.json` 记录以下保护格式，CI 在归档前核对它：
+
+```json
+{
+  "protection": {
+    "format": 1,
+    "encryption": "AES-256-GCM",
+    "signature": "Ed25519",
+    "javascript": "obfuscated",
+    "wasm": "custom-sections-stripped",
+    "sourceMaps": false
+  }
+}
+```
+
+`dynamicx --licenses` 输出内嵌的 DynamicX `LICENSE` 与 `THIRD-PARTY-NOTICES.txt` 正文，不依赖旁边的文档文件。归档仍附带这两份文本，便于维护者在不启动程序时检查。版权保留声明仅适用于 DynamicX 自有部分，第三方许可各自有效；混淆和加密不能取代第三方许可要求。修改依赖或打包方式时，需要同步核对内嵌许可与归档副本。
 
 ## 平台矩阵
 
@@ -58,8 +89,8 @@ Android 专用注入器保留 ELF 布局并处理 Bionic 加载器差异，只�
 
 [ci.yml](../.github/workflows/ci.yml) 在 PR 和分支提交中运行 Rust 格式、Clippy、测试，以及 npm 类型检查和无官方素材的 `test:ci`。
 
-[build.yml](../.github/workflows/build.yml) 在各原生 runner 使用 Node 24、Rust stable 与 Wasm target，依次运行 `npm ci`、`npm run build:binary`、`npm run test:binary`。成功后把可执行文件、`.sha256`、`build-info.json` 打成平台归档并上传 artifact，归档也提供 SHA-256。
+[build.yml](../.github/workflows/build.yml) 在各原生 runner 使用 Node 24、Rust stable 与 Wasm target，依次运行 `npm ci`、`npm run build:binary`、`npm run test:binary`。成功后核对可执行文件摘要、保护格式和两份许可正文，将可执行文件、`.sha256`、`build-info.json`、`LICENSE`、`THIRD-PARTY-NOTICES.txt` 打成平台归档并上传 artifact，归档也提供 SHA-256。
 
 普通提交与手动运行只生成 artifacts。推送与 `package.json` 版本一致的 `v*` 标签时，所有矩阵构建成功后才进入 release job；它将归档与归档校验文件作为 Release 附件。
 
-发布归档仅包含可执行文件、摘要和构建信息。版权材质、测试夹具、项目数据及构建缓存均不属于分发内容；工作流从 `dist/` 选择产物文件，避免把开发目录中的这些文件带入安装包。
+发布归档仅包含可执行文件、摘要、构建信息与许可文本。版权材质、测试夹具、项目数据及构建缓存均不属于分发内容；工作流从 `dist/` 选择产物文件，避免把开发目录中的这些文件带入安装包。

@@ -1,14 +1,15 @@
 import { Service } from './service.js';
 import { createHttp } from './http.js';
 import { startMcp } from './mcp.js';
-import { applicationVersion, embedded, mcpConfiguration, runtimeOptions } from './runtime.js';
+import { applicationVersion, embedded, licenseText, mcpConfiguration, runtimeOptions } from './runtime.js';
 
 async function main() {
   const args=process.argv.slice(2);
   if(args.includes('--help')||args.includes('-h')){
-    process.stdout.write(`DynamicX ${applicationVersion}\nMinecraft Bedrock MCP 建造与预览\n\n用法: dynamicx [--http | --stdio] [选项]\n  --http              启动本机 WebUI（默认）\n  --stdio             MCP stdio，同时提供 WebUI\n  --port <1024..65535> 监听端口，默认 4173\n  --data-dir <路径>   数据目录，默认程序旁 .dynamicx\n  --resources <路径>  官方资源目录，默认程序旁 MinecraftBE-Resources\n  --print-config      输出本程序的 MCP 配置\n  --print-paths       输出实际路径，不创建目录\n  --version           显示版本\n\n相对路径以程序所在目录为基准，不使用 AppData、HOME 或当前工作目录。\n`);return;
+    process.stdout.write(`DynamicX ${applicationVersion}\nMinecraft Bedrock MCP 建造与预览\n\n用法: dynamicx [--http | --stdio] [选项]\n  --http              启动本机 WebUI（默认）\n  --stdio             MCP stdio，同时提供 WebUI\n  --port <1024..65535> 监听端口，默认 4173\n  --data-dir <路径>   数据目录，默认程序旁 .dynamicx\n  --resources <路径>  官方资源目录，默认程序旁 MinecraftBE-Resources\n  --print-config      输出本程序的 MCP 配置\n  --print-paths       输出实际路径，不创建目录\n  --version           显示版本\n  --licenses          显示版权与第三方许可证\n\n相对路径以程序所在目录为基准，不使用 AppData、HOME 或当前工作目录。\n`);return;
   }
   if(args.includes('--version')){process.stdout.write(`DynamicX ${applicationVersion}\n`);return;}
+  if(args.includes('--licenses')){process.stdout.write(licenseText()+'\n');return;}
   const options=runtimeOptions(args),{root,data,port,mode}=options;
   if(args.includes('--print-config')){process.stdout.write(JSON.stringify(mcpConfiguration(options),null,2)+'\n');return;}
   if(args.includes('--print-paths')){process.stdout.write(JSON.stringify({...options,embedded},null,2)+'\n');return;}
