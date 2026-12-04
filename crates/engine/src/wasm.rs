@@ -1,13 +1,12 @@
-//! Host ABI v1 (no WASI, imports, callbacks, filesystem, clock, or ambient authority).
+//! ABI 1 owns all exchanged buffers; arbitrary host pointers must never be dereferenced.
+//! There are no host imports or WASI calls. The full export contract is in WASM.md.
 //!
-//! 1. `alloc(length)` returns a zeroed registered input buffer, or 0 on failure.
-//! 2. Copy UTF-8 JSON into `memory.buffer` at that pointer.
-//! 3. `run(pointer, length)` returns an i64/JS BigInt packing `(pointer << 32) | length`.
-//! 4. Refresh the host memory view after `run`, copy the output, then `dealloc` BOTH buffers.
+//! `run` borrows its input, so the host must release both input and output even on error.
+//! Memory growth can invalidate host views: reacquire memory.buffer before reading output.
 //!
-//! `run` does not consume input. Unknown pointers/lengths return a JSON error response.
-//! Wrong-size/double frees return 0 without touching memory. A packed return of 0 means
-//! allocation-budget exhaustion. Each Wasm instance is single-threaded and not reentrant.
+//! A zero packed result signals allocation-budget exhaustion, not an empty JSON response.
+//! Each instance is single-threaded and non-reentrant; buffer limits exclude computation
+//! scratch space and do not guarantee that an operation cannot exhaust Wasm memory.
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 

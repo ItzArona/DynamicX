@@ -1,5 +1,5 @@
-// Eval workers keep the Rust engine in a separate thread without extracting any executable.
-// Only the embedded WebAssembly module and JSON request/response buffers cross this boundary.
+// SEA has no adjacent worker script. Inline source keeps execution off the service thread
+// without extracting runtime files; the Wasm module requires no host imports.
 export const wasmWorkerSource = String.raw`
 const { parentPort, workerData } = require('node:worker_threads');
 const wasmModule = new WebAssembly.Module(workerData);

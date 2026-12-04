@@ -7,7 +7,7 @@ import { unzipSync } from 'fflate';
 import { Service } from '../apps/server/src/service.js';
 import { testRoot, useNativeTestEngine } from './support/environment.js';
 
-// Independent, read-only LE-NBT decoder. It does not import either production codec.
+// Sharing the production codec would let matching encoder/decoder bugs pass these checks.
 class NbtReader {
   at:number;
   constructor(readonly bytes:Buffer,offset=0){this.at=offset;}
@@ -38,7 +38,7 @@ class NbtReader {
 }
 function decode(bytes:Uint8Array){const reader=new NbtReader(Buffer.from(bytes)),root=reader.root();assert.equal(reader.at,bytes.length);return root;}
 
-// Parse standard LevelDB physical records and write batches without using the exporter.
+// The reader uses the file-format contract, not exporter helpers, so layout mistakes remain observable.
 function walEntries(log:Buffer){
   const records:Buffer[]=[],fragments:Buffer[]=[];let at=0;
   while(at<log.length){const remaining=32768-at%32768;if(remaining<7){at+=remaining;continue;}assert(at+7<=log.length);const size=log.readUInt16LE(at+4),type=log[at+6];assert(size<=remaining-7);at+=7;const data=log.subarray(at,at+size);assert.equal(data.length,size);at+=size;

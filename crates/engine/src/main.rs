@@ -6,7 +6,8 @@ fn main() {
     let mut stdout = io::BufWriter::new(io::stdout().lock());
     loop {
         let mut bytes = Vec::new();
-        // Limit allocation before deserializing, then discard the rest of an oversized line.
+        // Keep the input cap independent of JSON parsing. An oversized line still needs
+        // draining through its newline, or its tail would become the next request.
         let mut oversized = false;
         loop {
             let buf = match reader.fill_buf() {

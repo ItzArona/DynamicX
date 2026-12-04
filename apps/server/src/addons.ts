@@ -66,7 +66,7 @@ function compatibility(registration:Registration,targetVersion:string):AddonComp
   return incompatible.length?{compatible:false,compatibilityWarning:`Addon ${registration.name} 与项目版本 ${targetVersion} 不兼容：${incompatible.map(pack=>`${pack.name} 要求 Minecraft ${pack.minEngineVersion!.join('.')} 或更新版本`).join('；')}`}:{compatible:true};
 }
 
-/** Evaluates only a small, explicit Molang predicate grammar. No eval or dynamic code. */
+/** Addon expressions are untrusted: unsupported Molang must fail, never reach eval. */
 function condition(expression:string,states:Record<string,State>):boolean {
   if(expression.length>4096)throw new Error('Molang 条件过长');
   let nesting=0;for(const char of expression){if(char==='('&&++nesting>64)throw new Error('Molang 条件嵌套过深');if(char===')')nesting--;}

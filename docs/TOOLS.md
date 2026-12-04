@@ -1,27 +1,27 @@
 # MCP 工具表
 
-共 55 个工具。项目操作需要 `projectId`。MCP `tools/list` 提供完整 JSON Schema。所有建造由 LLM 操作；WebUI 用于预览和标记。实体只通过对话授权，无技术门禁。创建项目时省略 version 默认使用最新支持版 1.26.0.2；仅当用户明确指定其他版本时选择旧版。资源查询传 projectId 自动采用项目版本，新增方块与导出受该版本目录及兼容 Addon 检查。
+本表供维护者核对 55 个工具的职责与行为边界。注册源为 `apps/server/src/catalog.ts`，运行中的 MCP `tools/list` 提供完整 JSON Schema。项目操作使用 `projectId`；提供该参数的资源查询采用持久化项目版本。实体授权采用[使用说明](USAGE.md)中的对话约定，服务不校验授权状态。
 
 ## 项目
 
 | 工具 | 用途 |
 | --- | --- |
-| `project_create` | 创建 Bedrock 建筑项目。除非用户明确指定其他版本，LLM 应优先选择最新支持版本 1.26.0.2；省略 version 自动使用最新版。坐标采用 x/y/z；范围两端均包含。 |
+| `project_create` | 创建 Bedrock 建筑项目。省略 version 使用 LATEST_VERSION（当前为 1.26.0.2），显式版本按参数保留。 |
 | `project_list` | 列出本机已保存项目。 |
-| `project_open` | 读取完整项目。大型建筑优先使用 project_stats 和区域查询。 |
+| `project_open` | 读取完整项目；响应大小随项目规模增长，概要可由 project_stats 获取。 |
 | `project_save` | 保存项目，可修改名称。每次编辑也会自动原子保存。 |
 | `project_delete` | 删除项目及历史；必须传 confirm=true。 |
 | `project_validate` | 检查边界、重复坐标、方块/NBT 数据、目标版本方块目录与 Addon 兼容性；缺资源的 ID 标记为无法确认。 |
 | `project_stats` | 统计方块、实体、材料用量和边界。 |
-| `project_undo` | 撤销最近一次编辑。若涉及实体，先在对话中获得用户授权。 |
-| `project_redo` | 重做最近撤销的编辑。若涉及实体，先在对话中获得用户授权。 |
+| `project_undo` | 撤销最近一次编辑；恢复的快照可能包含实体。 |
+| `project_redo` | 重做最近撤销的编辑；恢复的快照可能包含实体。 |
 | `project_checkpoint` | 保存带名称的检查点，返回本地备份路径。 |
 
 ## 资源
 
 | 工具 | 用途 |
 | --- | --- |
-| `resource_versions` | 查看目标版本、自动解析的 resourceVersion / resourceMode 和 recommended 推荐标志。同一官方分层资源可覆盖多个项目版本，无需重复导入。除非用户明确指定其他版本，优先选择最新支持版本 1.26.0.2。 |
+| `resource_versions` | 查看目标版本、实际来源 resourceVersion、适配模式 resourceMode 和 recommended 标志；同一官方来源可覆盖多个目标。 |
 | `resource_import` | 注册一套本地官方 APK/ZIP 或 resource_packs 分层资源；version 指实际来源版本，多个项目版本会自动共享并选择对应 vanilla 层，不必逐版本导入。不会下载或分发官方资源。 |
 | `resource_search` | 按项目版本筛选共享官方资源中的可用方块与纹理。有 projectId 时自动采用项目版本并包含兼容的已启用 Addons；无项目时 version 默认为最新版。 |
 | `resource_block` | 获取目标版本方块的 available 状态、各面材质与预览限制。projectId 自动采用项目版本并解析兼容的已启用 Addons；available=null 表示尚无覆盖目标版本的官方资源；resourceVersion 记录真实来源版本。 |
@@ -30,7 +30,7 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `project_preview` | 返回浏览器预览链接、边界与缺失官方材质列表。 |
+| `project_preview` | 返回浏览器预览链接、占用方块数与缺失官方材质列表。 |
 
 ## 方块
 
@@ -86,16 +86,16 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `entity_list` | 读取项目实体列表。警告：使用实体前必须通过对话获得用户明确授权。LLM 不得自行假定用户已授权；本工具不设技术门禁。 |
-| `entity_add` | 添加游戏实体。警告：使用实体前必须通过对话获得用户明确授权。LLM 不得自行假定用户已授权；本工具不设技术门禁。 |
-| `entity_update` | 编辑实体的位置、类型或 typed NBT。警告：使用实体前必须通过对话获得用户明确授权。LLM 不得自行假定用户已授权；本工具不设技术门禁。 |
-| `entity_remove` | 删除实体。警告：使用实体前必须通过对话获得用户明确授权。LLM 不得自行假定用户已授权；本工具不设技术门禁。 |
+| `entity_list` | 读取项目实体列表。 |
+| `entity_add` | 添加游戏实体。 |
+| `entity_update` | 编辑实体的位置、类型或 typed NBT。 |
+| `entity_remove` | 按实体 ID 删除实体。 |
 
 ## 命令
 
 | 工具 | 用途 |
 | --- | --- |
-| `command_set` | 设置命令方块模式、朝向、延迟与命令。涉及实体的命令同样需要用户授权。 |
+| `command_set` | 设置命令方块模式、朝向、延迟与命令；不执行官方游戏命令。 |
 
 ## 模拟
 
@@ -108,7 +108,7 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `export_structure` | 导出真实 Bedrock 小端 NBT .mcstructure。默认导出空位为空气，includeAir=false 将空位作为结构空位。实体默认排除，包含实体必须授权。 |
+| `export_structure` | 导出 Bedrock 小端 NBT .mcstructure。默认导出空位为空气，includeAir=false 将空位作为结构空位；includeEntities 默认 false。 |
 | `export_world` | 导出含 LevelDB、level.dat、结构备份的 .mcworld。支持 -64..319 高度；须在目标 MC 版本验收。 |
 
 ## 导入
@@ -127,7 +127,7 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `asset_library` | 保存可重复使用的结构到项目或全局资产库；实例化时可旋转/镜像并偏移位置。复用实体前需通过对话获用户授权。 |
+| `asset_library` | 保存可重复使用的结构到项目或全局资产库；实例化时可旋转/镜像并偏移位置，实体包含范围由 includeEntities 决定。 |
 
 ## Addons
 
@@ -139,10 +139,10 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `reference_image` | 给项目附加本地 PNG/JPEG/WebP 参考图；read 将图像作为 MCP image 内容返回供 LLM 比较。支持列表和移除。 |
+| `reference_image` | 给项目附加本地 PNG/JPEG/WebP 参考图；read 返回 MCP image 内容，不是普通 JSON 工具回执。支持列表和移除。 |
 
 ## 协作
 
 | 工具 | 用途 |
 | --- | --- |
-| `project_context` | 一次读取项目摘要、用户标记、项目资产、全局资产、启用的 Addons 与参考图链接，供 LLM 接续工作。 |
+| `project_context` | 一次读取项目摘要、用户标记、项目资产、全局资产、启用的 Addons 与参考图链接。 |

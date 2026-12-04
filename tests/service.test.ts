@@ -75,7 +75,6 @@ test(`${resourceDescription}: exact and shared source layers preserve bytes with
     assert.equal(sourceVersion,'1.26.0.2');assert.match(layerPath,/^vanilla(?:_[\d.]+)?\/textures\/blocks\/stone\.png$/);
     assert.deepEqual(await r.texture(sourceVersion,layerPath),await readFile(resourceFile(layerPath)));
   }
-  // The old target selects the original cherry layer from the same source installation.
   const oldCherry=await r.definition('1.20.12.01','minecraft:cherry_planks');
   assert.match(oldCherry.faces.up!,/^\/api\/textures\/1\.26\.0\.2\/vanilla_1\.20\.0\//);
   assert.equal((await r.availability('1.20.12.01','minecraft:copper_bulb')).available,false);

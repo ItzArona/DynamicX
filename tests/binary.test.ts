@@ -6,7 +6,7 @@ import { tgaToPng } from '../apps/server/src/png.js';
 import { inflateSync } from 'node:zlib';
 import type { Project } from '../apps/server/src/types.js';
 
-// Independent physical-log reader verifies every fragment checksum and reconstruction.
+// Independent framing catches writer layout mistakes; the shared CRC routine has a known-vector check below.
 function readLog(log:Buffer){const records:Buffer[]=[],parts:Buffer[]=[];let at=0;while(at<log.length){const remain=32768-(at%32768);if(remain<7){at+=remain;continue;}const crc=log.readUInt32LE(at),len=log.readUInt16LE(at+4),type=log[at+6];at+=7;const payload=log.subarray(at,at+len);assert.equal(payload.length,len);const c=crc32c(Buffer.concat([Buffer.from([type]),payload]));assert.equal(crc,(((c>>>15)|(c<<17))+0xa282ead8)>>>0);at+=len;if(type===1)records.push(payload);else if(type===2)parts.push(payload);else if(type===3)parts.push(payload);else if(type===4){parts.push(payload);records.push(Buffer.concat(parts));parts.length=0;}else assert.fail('invalid record type');}assert.equal(parts.length,0);return records;}
 test('LevelDB Castagnoli checksum known vector and fragmented WAL',()=>{
   assert.equal(crc32c(Buffer.from('123456789')),0xe3069283);

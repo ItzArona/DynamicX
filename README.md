@@ -46,7 +46,7 @@ Windows 的 `command` 使用 `dynamicx.exe` 绝对路径。路径与端口选项
 - 方块朝向、区域变换、几何与地形生成、有类型 NBT、结构资产复用、Addon、`.mcstructure` / `.mcworld` 导出。
 - 人类在 WebUI 切换项目、预览、标注方块或区域、比较参考图；建造与编辑由 LLM 调用 MCP。
 - 原版方块使用本机官方纹理，缺失材质明确提示；无 WebGL 时提供同材质的等角预览。
-- **LLM 使用实体前必须在对话中获得用户明确授权。** 此规则通过 MCP 提示表达，不设置实体授权按钮或技术门禁。
+- 实体操作采用对话授权：MCP 提醒调用方取得用户明确同意，服务不设置额外授权按钮或令牌。
 - dry-run 只模拟部分红石和命令逻辑，**不是官方 Bedrock 运行时**。导出文件及游戏行为仍需在目标 Minecraft 版本验收。
 
 ## 平台
@@ -58,12 +58,12 @@ Windows 的 `command` 使用 `dynamicx.exe` 绝对路径。路径与端口选项
 | Linux（glibc） | x64、arm64 | 单文件产物；不适用于 Alpine / musl |
 | Windows | x64 | `dynamicx.exe` |
 | macOS | arm64 | 单文件产物；未承诺 macOS x64 支持 |
-| Android / Termux | arm64 | 本机单文件与搬迁检查通过；依赖 Termux 系统共享库，不作为独立 Android 应用分发 |
+| Android / Termux | arm64 | 本机构建；依赖 Termux 系统共享库，不作为独立 Android 应用分发 |
 
-本仓库提供[构建工作流](.github/workflows/build.yml)，不表示已有可下载的 Release。首次发布前可从成功的 workflow run 下载对应 artifact，或[自行构建](docs/PACKAGING.md)。
+可从成功的[构建工作流](.github/workflows/build.yml)下载对应平台的 artifact，或[自行构建](docs/PACKAGING.md)。各平台的验证结果以对应提交的构建日志为准。
 
 ## 文档
 
-[使用与资源](docs/USAGE.md) · [55 个 MCP 工具](docs/TOOLS.md) · [开发与测试](docs/DEVELOPMENT.md) · [单文件打包](docs/PACKAGING.md) · [架构](docs/ARCHITECTURE.md) · [验证范围](docs/VALIDATION.md)
+[使用与资源](docs/USAGE.md) · [55 个 MCP 工具](docs/TOOLS.md) · [开发与测试](docs/DEVELOPMENT.md) · [单文件打包](docs/PACKAGING.md) · [架构与协议](docs/ARCHITECTURE.md)
 
-DynamicX 不读取旧名称的环境变量、数据目录或配置。Minecraft **1.20.12.01 目标支持仍然保留**。Mojang / Microsoft 的原版资源不随源码、构建产物或世界导出分发；用户显式启用的 Addon 按其授权随世界打包。本项目不是 Mojang 或 Microsoft 官方产品。
+Mojang / Microsoft 的原版资源不随源码、构建产物或世界导出分发；用户显式启用的 Addon 按其授权随世界打包。本项目不是 Mojang 或 Microsoft 官方产品。

@@ -30,15 +30,17 @@ export async function injectAndroidSea(executable, blob) {
   const code=load.find(header=>header.readUInt32LE(4)&1&&callbackAt>=Number(header.readBigUInt64LE(8))&&callbackAt+fingerprint.length<=Number(header.readBigUInt64LE(8)+header.readBigUInt64LE(32)));
   if(callbackAt<0||original.indexOf(fingerprint,callbackAt+1)>=0||!code)throw new Error('Unrecognized Termux Node SEA callback; this Node build is not supported by the Android packager');
   const tableLength=(count+1)*56,stubAt=align(tableLength,16);
+  // Bionic's callback ABI puts dl_phdr_info in x0 and the destination in x2.
+  // Branch immediates and the address literal at byte 0x50 depend on this exact layout.
   const stub=words([
-    0xd503245f, // bti c
-    0x79403009, // ldrh w9, [x0, #24]  (dlpi_phnum)
-    0x5280000a|((count+1)<<5), // mov w10, #header_count
-    0x6b0a013f,0x540001a1, // cmp w9,w10; b.ne reject
-    0xf9400808,0xf9400909, // ldr x8,[x0,#16]; ldr x9,[x8,#16] (PT_PHDR.p_vaddr)
-    0x580001aa,0xeb0a013f,0x54000101, // ldr x10,literal; cmp x9,x10; b.ne reject
-    0xaa0003e8,0x52800020,0xad410101,0xad400d02,0xad010041,0xad000c42,0xd65f03c0, // original callback
-    0x52800000,0xd65f03c0,0xd503201f, // reject: mov w0,#0; ret; alignment
+    0xd503245f, // Required landing pad when indirect-branch protection is enabled.
+    0x79403009, // dlpi_phnum is a 16-bit field at byte 24.
+    0x5280000a|((count+1)<<5), // The expected header count includes the appended PT_LOAD.
+    0x6b0a013f,0x540001a1,
+    0xf9400808,0xf9400909, // The first header is PT_PHDR; its p_vaddr identifies our relocated table.
+    0x580001aa,0xeb0a013f,0x54000101,
+    0xaa0003e8,0x52800020,0xad410101,0xad400d02,0xad010041,0xad000c42,0xd65f03c0, // Match Node's dl_phdr_info copy layout.
+    0x52800000,0xd65f03c0,0xd503201f, // Zero keeps iteration going; padding aligns the address literal.
     0,0,
   ]);
   stub.writeBigUInt64LE(BigInt(address),80);

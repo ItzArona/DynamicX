@@ -1,8 +1,7 @@
 /**
- * Minimal format fixtures generated only by the CI test runner.
- * No Mojang files, artwork, APK contents, or redistributed resource packs are used.
- * These images test byte preservation and source-layer routing, not visual fidelity.
- * Production code never imports this module or substitutes these for real resources.
+ * Synthetic fixtures for source and binary tests; no APK contents or Mojang artwork.
+ * They can detect parsing and layer-routing mistakes, not Minecraft visual fidelity.
+ * Keep them out of production resource discovery and release archives.
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,7 +10,7 @@ import { deflateSync } from 'node:zlib';
 function crc32(bytes){let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0;}
 function chunk(name,data){const type=Buffer.from(name),header=Buffer.alloc(4),trailer=Buffer.alloc(4);header.writeUInt32BE(data.length);trailer.writeUInt32BE(crc32(Buffer.concat([type,data])));return Buffer.concat([header,type,data,trailer]);}
 function png(marker){const header=Buffer.alloc(13);header.writeUInt32BE(2,0);header.writeUInt32BE(2,4);header[8]=8;header[9]=6;
-  // A deliberately non-Minecraft 2x2 test pattern with per-layer byte differences.
+  // Distinct per-layer pixels make selecting the wrong source visible in byte comparisons.
   const pixels=Buffer.from([0,255,0,255,255,0,marker,0,255,0,0,marker,0,255,255,0,255,255]);
   return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),chunk('tEXt',Buffer.from('Comment\0DynamicX synthetic test fixture; not Minecraft artwork')),chunk('IDAT',deflateSync(pixels)),chunk('IEND',Buffer.alloc(0))]);
 }

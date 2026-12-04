@@ -12,7 +12,7 @@ export function useReducedMotion() {
   return reduced;
 }
 
-/** Keep an exiting surface mounted while its CSS transition finishes. */
+/** Presence only controls unmounting; callers must disable focus and input as soon as visible is false. */
 export function usePresence(visible: boolean, duration = 180) {
   const reduced = useReducedMotion();
   const [mounted, setMounted] = useState(visible);

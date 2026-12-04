@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** Test assets may be replaced without changing the source/binary checkout. */
+/** Redirect resources only; the test must still exercise binaries from this checkout. */
 export const repositoryRoot=resolve(fileURLToPath(new URL('../../',import.meta.url)));
 export const testRoot=process.env.DYNAMICX_TEST_ROOT?resolve(process.env.DYNAMICX_TEST_ROOT):repositoryRoot;
 export const resourceDirectory=join(testRoot,'MinecraftBE-Resources');

@@ -9,7 +9,7 @@ function chunk(name:string,data:Buffer) {
   head.writeUInt32BE(data.length); sum.writeUInt32BE(crc32(Buffer.concat([type,data])));
   return Buffer.concat([head,type,data,sum]);
 }
-/** Lossless conversion only: all pixel values come from the supplied official TGA. */
+/** Preserve input RGBA; biome tint belongs to resource resolution, not this codec. */
 export function tgaToPng(src:Buffer):Buffer {
   if(src.length<18) throw new Error('TGA header truncated');
   const id=src[0],type=src[2],w=src.readUInt16LE(12),h=src.readUInt16LE(14),depth=src[16],stride=depth/8;

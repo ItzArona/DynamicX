@@ -13,7 +13,8 @@ export async function startMcp(call:(name:string,args:unknown)=>Promise<any>,por
     try{
       const response=await call(tool.name,args);
       if(tool.name==='reference_image'&&args.action==='read'){return {content:[{type:'text' as const,text:JSON.stringify(response.result.reference)},{type:'image' as const,data:response.result.base64,mimeType:response.result.mime}]};}
-      // A mutation returns a compact receipt; full projects remain available via project_open.
+      // Repeating a large project in every edit response can exhaust the client's context.
+      // Full snapshots are reserved for explicit project_open calls.
       const result=tool.name==='project_create'?{projectId:response.project.id,name:response.project.name,version:response.project.version,versionInfo:response.versionInfo,previewUrl:`http://127.0.0.1:${port}/?project=${response.project.id}`}:
         response.project&&tool.name!=='project_open'?{result:response.result,projectId:response.project.id,version:response.project.version,blockCount:response.project.blocks.length,entityCount:response.project.entities.length,updatedAt:response.project.updatedAt}:response.result;
       const entityRelevant=tool.name.startsWith('entity_')||args.includeEntities===true||tool.name==='command_set';

@@ -29,21 +29,31 @@ Vite 监听 `127.0.0.1:5173` 并代理 `/api` 到 4173。生产预览由本地 H
 node apps/server/dist/index.js --print-config
 ```
 
-生成的配置用 Node.js 加服务入口绝对路径启动 `--stdio`。不要把 npm 脚本输出混入 MCP stdout。`node scripts/mcp-config.mjs` 也可生成源码配置。
+生成的配置用 Node.js 加服务入口绝对路径启动 `--stdio`。MCP 客户端解析 stdout 上的协议消息，因此服务日志写入 stderr，启动命令直接使用 Node.js，避免 npm 的脚本提示混入协议。`node scripts/mcp-config.mjs` 也可生成源码配置。
 
 ## 检查
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
 npm run typecheck
 npm run test:ci
 ```
 
-`test:ci` 使用可公开分发的测试夹具，不要求仓库包含 Minecraft APK 或材质。夹具仅验证解析、版本隔离、格式和协议，不用作产品渲染的替代材质。与真实官方资源有关的本机检查仍需要用户提供资源。
+`test:ci` 依次运行 Rust 测试、构建原生与 Wasm 引擎、执行 TypeScript 测试。它使用可公开分发的合成资源，验证解析、版本隔离、格式和协议，不验证官方材质的视觉效果。资源隔离方式见 [tests/support/README.md](../tests/support/README.md)。
 
-开发机有官方资源时可执行 `npm test`。Wasm 与单文件验证见[打包文档](PACKAGING.md)。未实际运行的跨平台工作流不得写成“已验证”；测试记录见 [VALIDATION.md](VALIDATION.md)。
+开发机有官方资源时可执行 `npm test`。两种模式共用测试集，涵盖失败后不提交项目、撤销与重做、版本资源隔离、独立 NBT / LevelDB 解码，以及原生与 Wasm 引擎结果一致性。引擎故障测试同时覆盖立即重试和旧实例迟到事件，避免并发请求被错误清理。
+
+单文件的隔离检查使用实际产物：
+
+```sh
+npm run build:binary
+npm run test:binary
+```
+
+`test:binary` 仅复制可执行文件到临时目录，从无关工作目录启动 MCP 和内嵌 WebUI，并检查编辑、导出、数据目录和整目录搬迁。该检查能发现对源码、node_modules 或外部引擎文件的意外依赖。平台构建差异见[打包文档](PACKAGING.md)。
+
+## 浏览器与游戏验收
 
 浏览器检查使用已经安装的 `amv-playwright` 和兼容 Chromium，脚本不安装依赖或下载浏览器：
 
@@ -53,7 +63,19 @@ npm start
 npm run test:browser
 ```
 
-该脚本检查官方纹理、项目版本与共享资源、键盘选择器、参考图、标注、只读检查器、移动端布局和 reduced-motion，并清理它创建的测试项目。它不属于无官方素材的通用 CI，不要求为不支持 Playwright 的环境安装它。
+该脚本检查官方纹理、项目版本与共享资源、键盘选择器、参考图、标注、只读检查器、移动端布局和 reduced-motion，并清理它创建的测试项目。报告与截图写入 `.dynamicx/qa/`。`DYNAMICX_URL` 可指定已运行服务，默认 `http://127.0.0.1:4173`。
+
+浏览器检查需要已有 `amv-playwright`、兼容 Chromium 及官方资源，不属于使用合成资源的通用 CI。报告中的 `renderer` 区分 WebGL 与 Canvas 后备路径；后备路径通过不能证明 Three.js 渲染正确。维护渲染代码时，两条路径需要分别验收。
+
+文件格式测试不启动官方 Minecraft。`.mcstructure` / `.mcworld` 的游戏内状态、实体、红石和命令行为，需要在对应 Bedrock 版本中验证；dry-run 的 `completed` 只代表受支持子集结束。
+
+独立 LevelDB 读取检查可以针对解压后的世界副本运行：
+
+```sh
+cargo run -p dynamicx-engine --example verify_leveldb -- /temporary/world-copy/db
+```
+
+读取器会执行数据库恢复，可能改写日志和清单，检查对象应为可丢弃副本。发布验证结果需关联提交、平台、工具链和实际渲染路径，便于区分格式检查、浏览器检查与游戏验收。
 
 ## 目录与职责
 
@@ -66,10 +88,16 @@ npm run test:browser
 | `scripts` | Wasm、SEA 打包、配置和冒烟检查 |
 | `.github/workflows` | 源码检查与原生平台单文件构建 |
 
-工具以 `apps/server/src/catalog.ts` 为唯一注册源。接口改动同时更新 [TOOLS.md](TOOLS.md) 与 [CONTRACT.md](CONTRACT.md)。资源、项目和导出不提交到 Git。
+工具以 `apps/server/src/catalog.ts` 为唯一注册源。[工具表](TOOLS.md)记录职责，[架构文档](ARCHITECTURE.md)记录协议和跨模块约束；接口改动时需要同步这两处说明。资源、项目和导出由 `.gitignore` 排除。
 
 ## 引擎调试
 
 源码默认使用 `target/release/dynamicx-engine`，不存在时回退 debug。可设置 `DYNAMICX_ENGINE` 指向调试原生程序，或 `DYNAMICX_ENGINE_WASM` 指向已构建的 Wasm；这些是开发选项。单文件产物直接使用内嵌 Wasm。
 
-Wasm ABI 和内存边界见 [crates/engine/WASM.md](../crates/engine/WASM.md)。异常操作应返回错误而不提交项目；避免为了通过预览检查而放宽版本目录或替换缺失官方纹理。
+Wasm ABI 和内存边界见 [crates/engine/WASM.md](../crates/engine/WASM.md)。项目提交位于服务层，引擎错误不能产生部分持久化结果。方块是否可用由目标版本目录决定，缺失模型材质单独报告，不应通过修改版本目录来处理渲染缺失。
+
+## 注释维护
+
+源码注释记录代码本身不易表达的设计理由、适用范围、需求和注意点，例如资源归属、失败后的原子性、NBT 空值含义，以及 ABI 的内存所有权。能从函数名、类型和相邻语句直接读出的处理步骤无需再逐行解释。
+
+修改相关代码时同步核对这些约束。二进制格式、指令偏移、特殊字段编码等约定需要保留依据；构建经过、会话计划和临时验收结果不写入源码注释。

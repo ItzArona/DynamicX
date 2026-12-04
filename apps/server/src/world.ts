@@ -42,7 +42,7 @@ export function subchunk(blocks:Block[],sy:number,version:string){
 function varint(value:number|bigint){let n=BigInt(value);const result=[];while(n>=128n){result.push(Number(n&127n)|128);n>>=7n;}result.push(Number(n));return Buffer.from(result);}
 export function crc32c(bytes:Uint8Array){let crc=0xffffffff;for(const b of bytes){crc^=b;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0x82f63b78:0);}return (crc^0xffffffff)>>>0;}
 const masked=(crc:number)=>(((crc>>>15)|(crc<<17))+0xa282ead8)>>>0;
-/** Standard LevelDB physical log format; uncompressed WAL is also supported by Mojang LevelDB. */
+/** Mojang LevelDB accepts uncompressed WAL records, avoiding a native compression dependency. */
 export function logRecords(records:Buffer[]){
   const parts:Buffer[]=[];let used=0;
   for(const record of records){let offset=0,first=true;do{

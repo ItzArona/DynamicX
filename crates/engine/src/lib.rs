@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 pub const MAX_INPUT_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_OUTPUT_BYTES: usize = 192 * 1024 * 1024;
 
-/// Run one decoded protocol request. Errors never return a mutated project.
+/// Only successful mutations include a project; an error must not expose a partial edit.
 pub fn handle(v: Value) -> Value {
     let id = v.get("id").cloned().unwrap_or(Value::Null);
     let reply = (|| -> Result<Value, String> {
@@ -47,9 +47,9 @@ pub fn handle(v: Value) -> Value {
     reply.unwrap_or_else(|error| json!({"id":id,"ok":false,"error":error}))
 }
 
-/// Decode one request and serialize one response, without framing or host I/O.
-/// Native panic recovery is best-effort; wasm32 uses abort and unexpected bugs trap the
-/// instance. Input/operation validation errors return JSON on both targets.
+/// Transport framing belongs to the host. Validated failures are JSON errors on both
+/// targets; native panic recovery is best-effort, while a Wasm trap requires the host
+/// to discard the instance without committing the pending edit.
 pub fn run_bytes(bytes: &[u8]) -> Vec<u8> {
     if bytes.len() > MAX_INPUT_BYTES {
         return br#"{"ok":false,"error":"request exceeds 128 MiB"}"#.to_vec();

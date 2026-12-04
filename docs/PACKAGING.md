@@ -35,9 +35,9 @@ npm run test:binary
 | Linux arm64 glibc | `ubuntu-24.04-arm` | 原生 arm64 构建与冒烟检查 |
 | Windows x64 | `windows-2022` | 原生 `.exe`；不提供 Windows arm64 声明 |
 | macOS arm64 | `macos-15` | 验证 runner 实际架构；不包含 macOS x64 |
-| Android arm64 Termux | 本地设备 | 本机封装、隔离 MCP / HTTP 与整体搬迁检查通过；依赖 Termux 系统共享库 |
+| Android arm64 Termux | 本地设备 | 本机构建；依赖 Termux 系统共享库 |
 
-这些是构建目标，不是尚未运行的 workflow 的测试证明。实际发布版本以每个平台的构建日志和 `test:binary` 成功结果为准。Linux 产物不适用于 musl / Alpine；Android 产物不是普通 APK，不宣称脱离 Termux 独立运行。
+每个平台的构建日志和 `test:binary` 结果分别记录该产物的验证情况，单个平台的结果不能代表其他目标。Linux 产物不适用于 musl / Alpine；Android 产物不是普通 APK，运行依赖 Termux 环境。
 
 ## Termux 的 Wasm 路径
 
@@ -52,7 +52,7 @@ npm run build:binary
 npm run test:binary
 ```
 
-当前 Android arm64 本机使用 Node 24.22.3 完成约 46.1 MiB SEA 封装，并通过 `test:binary` 隔离与搬迁检查。专用注入器保留 ELF 布局并处理 Bionic 加载器差异，只接受明确识别的 AArch64 编译布局，遇到未知 Node 布局会报错而非猜测修改。检查覆盖仅复制可执行文件、无关工作目录启动、MCP 与内嵌 HTTP、Wasm 编辑和导出，以及整目录移动后资源与项目继续可用。产物无需另装 Node.js、npm 或 Rust，但仍依赖 Termux 系统共享库，不是可在任意 Android 环境运行的静态文件。
+Android 专用注入器保留 ELF 布局并处理 Bionic 加载器差异，只接受明确识别的 AArch64 编译布局。更新 Node 版本后如遇到布局错误，需要重新核对回调指令和程序头布局，再运行 `test:binary`；放宽字节匹配可能产生无法启动的产物。产物无需另装 Node.js、npm 或 Rust，但仍依赖 Termux 系统共享库。
 
 ## CI 与发布
 
@@ -60,6 +60,6 @@ npm run test:binary
 
 [build.yml](../.github/workflows/build.yml) 在各原生 runner 使用 Node 24、Rust stable 与 Wasm target，依次运行 `npm ci`、`npm run build:binary`、`npm run test:binary`。成功后把可执行文件、`.sha256`、`build-info.json` 打成平台归档并上传 artifact，归档也提供 SHA-256。
 
-普通提交与手动运行只生成 artifacts。推送与 `package.json` 版本一致的 `v*` 标签时，所有矩阵构建成功后才进入 release job；它将归档与归档校验文件作为 Release 附件。添加工作流本身不会发布版本。本次工作未推送标签或创建 Release。
+普通提交与手动运行只生成 artifacts。推送与 `package.json` 版本一致的 `v*` 标签时，所有矩阵构建成功后才进入 release job；它将归档与归档校验文件作为 Release 附件。
 
-Release 不包含版权材质、测试夹具目录、项目数据或构建缓存。不要把现有工作区直接整体压缩作为用户安装包。
+发布归档仅包含可执行文件、摘要和构建信息。版权材质、测试夹具、项目数据及构建缓存均不属于分发内容；工作流从 `dist/` 选择产物文件，避免把开发目录中的这些文件带入安装包。

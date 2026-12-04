@@ -11,9 +11,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { unzipSync } from 'fflate';
 import { createSyntheticTestRoot } from '../tests/support/synthetic-resources.mjs';
 
-// Only the executable is copied. The child has no application node_modules,
-// source tree, native engine, or extracted WebUI alongside it. The generated
-// resource tree is explicitly test data, never shipped as Minecraft artwork.
+// Keep the child outside the checkout with only its executable and test resources.
+// Copying a worker, node_modules or WebUI alongside it would hide packaging regressions.
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const filename=process.platform==='win32'?'dynamicx.exe':'dynamicx';
 const sandbox=await realpath(await mkdtemp(join(tmpdir(),'dynamicx-binary-')));

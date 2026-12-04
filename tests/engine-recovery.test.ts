@@ -62,7 +62,6 @@ for(const mode of ['wasm','native'] as const){
       for(const result of settled){assert.equal(result.status,'rejected');if(result.status==='rejected')assert.match(result.reason.message,failure);}
       assert.equal(previous.pending.size,0,'failed instance must leave no pending request or request timer');
       assert.equal(active(engine).pending.size,0);
-      // The replacement remains usable after the previous instance's actual exit.
       assert.equal((await engine.call('ping')).result.engine,'dynamicx-engine');
     });
   }

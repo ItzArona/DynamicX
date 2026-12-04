@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-/** Build the pure Rust engine for Wasm without a WASI runtime or native engine sidecar.
- * Standard rustup toolchains use the prebuilt wasm target. Termux/source-built Rust
- * falls back to a matching, checksum-verified rust-src component inside target/.
- * Nothing is copied into the host sysroot and HOME/CODEX_HOME are never changed.
+/** Source-built toolchains may lack a precompiled Wasm std. The fallback needs
+ * rust-src matching the compiler release; a different version can fail inside std.
+ * Keep downloaded sources under target/ so shared or read-only sysroots stay untouched.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
@@ -72,7 +71,7 @@ async function main(){
   }
   const args=['build','-p','dynamicx-engine','--lib','--release','--target',target];
   const env={...process.env,CARGO_TARGET_DIR:targetDir};
-  // Abort is explicit for the wasm host contract; recoverable input errors remain JSON.
+  // The host replaces a trapped Wasm instance; unwinding across this ABI is unsupported.
   const flags='-C\x1fpanic=abort';
   env.CARGO_ENCODED_RUSTFLAGS=process.env.CARGO_ENCODED_RUSTFLAGS?process.env.CARGO_ENCODED_RUSTFLAGS+'\x1f'+flags:flags;
   if(process.env.RUSTFLAGS&&!process.env.CARGO_ENCODED_RUSTFLAGS)process.stderr.write('Wasm build uses explicit panic=abort flags. Use CARGO_ENCODED_RUSTFLAGS to provide additional target flags.\n');

@@ -33,7 +33,7 @@ DynamicX/
 ./dynamicx --print-paths --data-dir ./project-data
 ```
 
-不要删除 `.dynamicx/`，除非确实要清除保存的项目与导出。备份时停止该实例，再复制数据目录；官方原始资源可单独备份。
+`.dynamicx/` 包含持久数据，删除它会丢失保存的项目与导出。备份前停止实例，再复制数据目录；官方原始资源可单独备份。
 
 移动安装位置时，把可执行文件、`.dynamicx/` 和旁边的官方资源目录一起移动。程序目录内的资源登记保存为相对路径，项目、资产、已导入 Addon 与参考图随目录保留。显式引用安装目录之外的资源使用绝对路径，需要继续保留该位置或重新导入。移动后重新运行 `--print-config` 更新 MCP 客户端中的可执行文件路径。
 
@@ -54,9 +54,7 @@ DynamicX/
 
 服务日志写入 stderr，stdout 保留 MCP 协议。如果同一应用目录、同一数据目录的服务已占用指定端口，stdio 客户端复用它；其他实例占用时请指定不同端口。MCP 连接结束会关闭它自己启动的服务，不应依赖浏览器标签维持实例生命周期。
 
-适合提供给 LLM 的任务说明：
-
-> 先调用 resource_versions；除非我明确指定其他版本，project_create 省略 version，使用最新支持版本。旧版项目复用已有官方资源中的历史层。用 resource_search {projectId} 查询可用材料，按楼层或模块分批建造。通过 project_preview 让我检查，并读取 project_context 中的标记。导出前运行 project_validate。使用实体前必须在对话中获得我的明确授权。dry_run 结果只代表受支持子集，不是官方游戏验证。
+维护 MCP 集成时，可从 `resource_versions` 检查资源登记，从 `project_context` 检查项目标记与资产，再用 `project_validate` 定位方块或 NBT 问题。完整参数由 `tools/list` 提供，工具职责见[工具表](TOOLS.md)。
 
 ## 一套官方资源，多个项目目标
 
@@ -77,7 +75,7 @@ DynamicX/
 
 `resource_search` / `resource_block` 传入 `projectId` 后自动使用项目版本及兼容 Addon。旧版可使用 `stone`、`cherry_planks`，不能因共享新源而使用 `copper_bulb`。任意没有历史分层的平铺包不视为完整旧版目录。方块 ID 校验不同于渲染能力：合法箱子等特殊模型无法完整预览时仍可建造；不能确认或不支持的 ID 会在保存前拒绝。状态组合仍需目标游戏验收。
 
-PNG 使用官方字节；TGA 转为 PNG 时保留像素。未解析的特殊模型显示缺失提示，禁止用自绘贴图或色块替代。可选草色等 tint 来自资源包。官方原版材质不写入导出世界。
+PNG 使用官方字节；TGA 转为 PNG 时保留像素。未解析的特殊模型显示缺失提示，不使用自绘贴图或色块作为替代。可选草色等 tint 来自资源包。官方原版材质不写入导出世界。
 
 ## 预览、标注与复用
 
@@ -111,7 +109,7 @@ NBT 使用 `{type,value}`，例如：
 
 `long` / `longArray` 可用十进制字符串保留超出 JavaScript 安全整数范围的值。告示牌、旗帜、容器和命令方块有专用工具。
 
-**LLM 使用实体前必须在对话中获得用户明确授权。** 此政策写入 MCP instructions、工具说明与结果提示，不设置授权按钮、有效期、令牌或 `entityAuthorized` 参数。`includeEntities` 默认 false，只决定是否包含数据，不是授权证明。HTTP 的 Host / Origin / 会话令牌检查用于防跨站请求，与实体政策无关。
+实体操作采用对话授权，要求调用方获得用户明确同意。服务在 MCP instructions、工具说明和结果中提供提醒，不校验授权令牌，也不设置授权按钮或有效期。`includeEntities` 默认 false，只决定是否包含数据，不是授权证明。HTTP 的 Host / Origin / 会话令牌检查用于防跨站请求，与实体政策无关。
 
 ## Dry-run 与导出限制
 
