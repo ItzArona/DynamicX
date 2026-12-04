@@ -7,3 +7,4 @@ MinecraftBE-Resources/
 .env
 playwright-report/
 test-results/
+*.tsbuildinfo

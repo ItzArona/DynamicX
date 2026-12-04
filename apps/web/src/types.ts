@@ -1,0 +1,13 @@
+export type Vec3 = [number, number, number];
+export type States = Record<string, string | number | boolean>;
+export interface Tag { type: string; value: unknown }
+export interface Block { pos: Vec3; name: string; states: States; nbt?: Record<string, Tag> }
+export interface Entity { id: string; identifier: string; pos: Vec3; nbt?: Record<string, Tag> }
+export interface Project { id: string; name: string; version: string; createdAt: string; updatedAt: string; blocks: Block[]; entities: Entity[]; metadata: Record<string, unknown> }
+export interface ProjectSummary { id: string; name: string; version: string; blockCount: number; entityCount: number }
+export interface BlockDefinition { name: string; faces: Partial<Record<'up' | 'down' | 'north' | 'south' | 'east' | 'west', string>>; faceTints?: Partial<Record<'up' | 'down' | 'north' | 'south' | 'east' | 'west', string>>; transparent?: boolean; source: string; geometry?: string; warning?: string }
+export interface Preview { project: Project; definitions: Record<string, BlockDefinition>; missing: string[] }
+export interface VersionInfo { version: string; available: boolean; source?: string; note?: string }
+export interface Status { engineReady: boolean; versions: VersionInfo[]; tools: {name: string; description: string; group: string; readOnly: boolean}[] }
+export const blockKey = (b: Pick<Block, 'name' | 'states'>) => b.name + '|' + JSON.stringify(Object.fromEntries(Object.entries(b.states || {}).sort(([a], [c]) => a.localeCompare(c))));
+export const shortName = (name: string) => name.replace(/^minecraft:/, '');

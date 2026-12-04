@@ -1,27 +1,23 @@
-# Internal contract
+# 内部契约
 
-Rust engine: crates/engine; binary mcbuild-engine. NDJSON stdin/stdout. Each request is {id?:string,op:string,project?:Project,args?:object}. Each response is {id?:string,ok:boolean,result?:any,project?:Project,error?:string}. stdout must contain protocol only. Rust worker is stateless: TS sends current project and accepts updated project. No filesystem access in engine operations. Errors must not mutate input state.
+最终实现以 `apps/server/src/catalog.ts`（55 个 MCP 工具）、`types.ts` 与各路由为准。
 
-Project = {id:string,name:string,version:"1.26.0.2"|"1.20.12.01",createdAt:string,updatedAt:string,blocks:Block[],entities:Entity[],metadata:object}
-Block = {pos:[integer,integer,integer],name:string (minecraft: prefix),states:Record<string,string|number|boolean>,nbt?:Record<string,Tag>}
-Entity = {id:string,identifier:string,pos:[number,number,number],nbt?:Record<string,Tag>}
-Tag = {type:"byte"|"short"|"int"|"long"|"float"|"double"|"string"|"list"|"compound"|"byteArray"|"intArray"|"longArray",value:any}; list value = Tag[], compound value = Record<string,Tag>; long values can be decimal strings. NBT is typed to preserve Bedrock types.
+Rust 引擎使用 NDJSON：请求 `{id,op,project,args}`；返回 `{id,ok,result,project?,error?}`。方块坐标为整数 `[x,y,z]`，状态保留 string/int/bool，NBT 使用 `{type,value}` 保留精确类型。错误不提交项目变更。
 
-Coordinates are right-handed Minecraft x/y/z; inclusive regions from:[x,y,z],to:[x,y,z]. Block arg = {name,states?,nbt?}; positions named pos. Deterministic operation limits (at most 1m occupied blocks, 4m volume per operation). Engine must validate every operation. Unknown ops error.
+实体政策：纯 prompt 授权。LLM 在对话中获得用户明确授权才能使用实体；不设置 UI 门禁、不要求 entityAuthorized 参数。includeEntities 默认 false，仅决定数据是否包含实体。
 
-Engine ops:
-- block_get {pos}; block_set {pos,block}; block_batch {blocks:Block[]}; block_remove {pos}; block_fill {from,to,block,hollow?:boolean}; block_replace {from,to,match:string,block}; block_states {pos,states}
-- region_copy {from,to,offset,includeAir?:boolean}; region_move {from,to,offset}; region_rotate {from,to,degrees:90|180|270}; region_mirror {from,to,axis:"x"|"y"|"z"}; region_stack {from,to,offset,count}; region_clear {from,to}
-- shape_box {from,to,block,hollow?:boolean}; shape_sphere {center,radius,block,hollow?:boolean}; shape_cylinder {center,radius,height,axis?:"x"|"y"|"z",block,hollow?:boolean}; shape_line {from,to,block}; shape_arch {origin,width,height,depth,block}; terrain_heightmap {origin,heights:number[][],block,surface?:block}; terrain_noise {from,to,seed,scale,amplitude,baseHeight,block,surface?:block}
-- nbt_get {pos}; nbt_set {pos,nbt}; nbt_sign {pos,text:string[],backText?:string[]}; nbt_banner {pos,base:number,patterns:{pattern:string,color:number}[]}; nbt_container {pos,items:{slot:number,name:string,count:number,damage?:number,tag?:Record<string,Tag>}[]}
-- entity_list {}; entity_add {entity:Entity}; entity_update {id,identifier?,pos?,nbt?}; entity_remove {id}. TS gates all entity mutation and import of entities against manual UI authorization. Rust should also require args.entityAuthorized===true for entity mutations/import with entities.
-- project_validate {} returns {valid,issues,...}; project_stats {} returns {blockCount,entityCount,bounds:{min,max}|null,materials:[{name,count}]}
-- export_structure {from?,to?,includeEntities?:boolean} returns {base64,size,blockCount}; little endian, uncompressed Bedrock NBT, format_version=1. Include entities only with authorization.
-- import_structure {base64,origin?:[x,y,z],includeEntities?:boolean} returns modified project; validate and gate entities.
-- export_level {name?,spawn?:[x,y,z]} returns {base64} for Bedrock level.dat including its 8-byte LE header. mcworld assembly handled by TS.
+WebUI 是预览与标记客户端：单一可收起右侧栏、项目切换、单块/选区标记、项目/全局资产库、已启用 Addons、参考图对比和只读 NBT。所有建造与导出操作由 LLM 调用 MCP。项目有方块后不显示网格或占位文案。
 
-HTTP API on 127.0.0.1:4173, JSON responses. GET /api/status -> {versions,resources,tools:ToolInfo[],entityAuthorization:{authorized,expiresAt},engineReady}; GET /api/projects -> ProjectSummary[]; GET /api/projects/:id -> Project; POST /api/tools/:name body {projectId?,...args} -> {result,project?:Project}; POST /api/authorization body {authorize:boolean,acknowledgement?:string} -> {authorized,expiresAt}; requires X-MCBuild-UI header token from GET /api/session {token}; reject foreign Origin and Host. Authorization acknowledgement exact: "我授权此项目使用实体" plus projectId for project-scoped grant. MCP cannot grant consent.
-GET /api/resources/blocks?version=...&q=... -> {blocks:BlockDefinition[],total}; GET /api/resources/block?version=...&name=...&states=<JSON> -> BlockDefinition; GET /api/textures/:version/* -> original asset bytes (PNG or converted TGA PNG). BlockDefinition = {name,faces:{up?:string,down?:string,north?:string,south?:string,east?:string,west?:string},transparent?:boolean,source:string,geometry?:string}; face strings are texture URLs. Missing texture: no colored substitute; omit geometry and show visible warning with IDs. GET /api/preview/:id -> {project,definitions:Record<block key,BlockDefinition>,missing:string[]}; key = name+'|'+JSON.stringify(states with lexicographically sorted keys).
-GET /api/events SSE -> event data {projectId,type}; client refetches. GET /api/download/:id -> file attachment, export tool returns {downloadUrl,filename,...}. CSRF token header needed for all POST requests. MCP tools list is ~50.
+HTTP 监听 127.0.0.1:4173。GET /api/session 提供浏览器跨站保护 token；所有 POST 需要 X-MCBuild-UI，独立于实体政策。GET /api/projects、/api/projects/:id、/api/preview/:id；POST /api/tools/:name 调用工具。GET /api/events 为 SSE 实时更新。
 
-WebUI: Vite React+TypeScript+Three.js, package workspace @mcbuild/web. package.json scripts build="tsc -b && vite build", dev="vite --host 127.0.0.1". Vite proxies /api to :4173; production dist served by server. No generated block textures or color cube fallback. UI Chinese. Include project chooser/create, version chooser, a nice official-textured demo via real tool calls on explicit user button, 3D orbit/zoom/fit, block raycast inspection/states/NBT, searchable material palette, layer clipping, dry-run report, exports, explicit project-scoped entity consent/revoke. Tool arguments consistent with contract. Server worker max payload 128 MB.
+GET /api/annotations/:id → `{markers}`，标记存于 project.metadata.annotations。
+GET /api/assets?scope=project|global&projectId= → `{assets}`。
+GET /api/addons/:id → `{addons}`，每个包含 enabled / warnings；已启用列表存于 project.metadata.enabledAddons。
+GET /api/references/:id → `{references}`；POST 同路由接受 `{name,base64,mime}` 参考图；GET /api/reference-image/:id 取图。
+GET /api/textures/:version/* 是官方材质；/api/addon-textures/:id/:pack/* 是已导入 Addon 材质。
+
+方块预览定义 `{name,faces,faceTints?,source,geometry?,transparent?,warning?}`，key=`name+'|'+JSON.stringify(sorted states)`。缺失/不支持材质必须显式报告并跳过，不能使用自绘或色块替代。TGA 无损转换为 PNG。可选 faceTints 仅来自资源包本身。
+
+.mcstructure 使用格式版本 1 小端 NBT；结构坐标与 world origin 处理遵循 Bedrock 规则。默认将内部空位导出为空气，可 includeAir:false 使用结构空位。第二层流体不支持时拒绝导入。
+
+.mcworld 含原生 LevelDB WAL / MANIFEST / CURRENT、v9 子区块、level.dat 和启用的 Addons。调色板 schema version 独立于游戏版本。官方运行时兼容性需要目标游戏验收。

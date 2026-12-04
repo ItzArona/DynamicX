@@ -1,0 +1,293 @@
+use super::*;
+use crate::model::{Block, Project};
+use crate::nbt::{Compound, Tag};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::collections::BTreeMap;
+fn project() -> Project {
+    serde_json::from_value(json!({"id":"test","name":"Test 建筑","version":"1.20.12.01","createdAt":"","updatedAt":"","blocks":[],"entities":[],"metadata":{}})).unwrap()
+}
+fn op(p: &mut Project, name: &str, args: Value) -> Value {
+    ops::run(name, p, &args).unwrap().0
+}
+#[test]
+fn fill_replace_and_bound_limits() {
+    let mut p = project();
+    op(
+        &mut p,
+        "block_fill",
+        json!({"from":[0,0,0],"to":[2,2,2],"hollow":true,"block":{"name":"minecraft:stone"}}),
+    );
+    assert_eq!(p.blocks.len(), 26);
+    op(
+        &mut p,
+        "block_replace",
+        json!({"from":[0,0,0],"to":[2,2,2],"match":"minecraft:air","block":{"name":"minecraft:glass"}}),
+    );
+    assert_eq!(p.blocks.len(), 27);
+    assert!(ops::run(
+        "block_fill",
+        &mut p,
+        &json!({"from":[0,0,0],"to":[999,999,999],"block":{"name":"minecraft:stone"}})
+    )
+    .is_err());
+}
+#[test]
+fn rotation_and_mirror_transform_states_and_nbt() {
+    let mut p = project();
+    op(
+        &mut p,
+        "block_set",
+        json!({"pos":[2,0,0],"block":{"name":"minecraft:command_block","states":{"facing_direction":5},"nbt":{"id":{"type":"string","value":"CommandBlock"}}}}),
+    );
+    op(
+        &mut p,
+        "region_rotate",
+        json!({"from":[0,0,0],"to":[2,0,1],"degrees":90}),
+    );
+    let b = &p.blocks[0];
+    assert_eq!(b.pos, [1, 0, 2]);
+    assert_eq!(b.states["facing_direction"], 3);
+    assert_eq!(b.nbt.as_ref().unwrap()["z"].value, 2);
+    op(
+        &mut p,
+        "region_mirror",
+        json!({"from":[0,0,0],"to":[1,0,2],"axis":"z"}),
+    );
+    assert_eq!(p.blocks[0].pos, [1, 0, 0]);
+    assert_eq!(p.blocks[0].states["facing_direction"], 2);
+}
+#[test]
+fn overlapping_copy_uses_snapshot() {
+    let mut p = project();
+    for x in 0..2 {
+        op(
+            &mut p,
+            "block_set",
+            json!({"pos":[x,0,0],"block":{"name":(if x==0{"minecraft:stone"}else{"minecraft:dirt"})}}),
+        );
+    }
+    op(
+        &mut p,
+        "region_copy",
+        json!({"from":[0,0,0],"to":[1,0,0],"offset":[1,0,0]}),
+    );
+    assert_eq!(
+        p.blocks.iter().find(|b| b.pos == [2, 0, 0]).unwrap().name,
+        "minecraft:dirt"
+    );
+    assert_eq!(
+        p.blocks.iter().find(|b| b.pos == [1, 0, 0]).unwrap().name,
+        "minecraft:stone"
+    );
+}
+#[test]
+fn structure_roundtrip_and_xyz_order() {
+    let mut p = project();
+    let blocks = vec![
+        Block {
+            pos: [-1, 4, 7],
+            name: "minecraft:stone".into(),
+            states: BTreeMap::new(),
+            nbt: None,
+        },
+        Block {
+            pos: [0, 5, 9],
+            name: "minecraft:chest".into(),
+            states: BTreeMap::from([("facing_direction".into(), json!(2))]),
+            nbt: Some(Compound::from([
+                ("id".into(), Tag::string("Chest")),
+                ("Items".into(), Tag::list(vec![])),
+            ])),
+        },
+    ];
+    p.blocks = blocks;
+    let export = op(&mut p, "export_structure", json!({}));
+    assert_eq!(export["size"], json!([2, 2, 3]));
+    let raw = STANDARD.decode(export["base64"].as_str().unwrap()).unwrap();
+    assert_eq!(&raw[..3], &[10, 0, 0]);
+    let c = nbt::decode(&raw).unwrap();
+    let s = c["structure"].as_compound().unwrap();
+    let l = s["block_indices"].as_list().unwrap();
+    let idx = l[0].as_list().unwrap();
+    assert_eq!(idx.len(), 12);
+    assert_eq!(idx[0].value, 1);
+    assert_eq!(idx[11].value, 2);
+    assert_eq!(idx[1].value, 0);
+    let mut dest = project();
+    op(
+        &mut dest,
+        "import_structure",
+        json!({"base64":export["base64"],"origin":[10,20,30]}),
+    );
+    assert_eq!(dest.blocks[0].pos, [10, 20, 30]);
+    assert_eq!(dest.blocks[1].pos, [11, 21, 32]);
+    assert_eq!(dest.blocks[1].nbt.as_ref().unwrap()["z"].value, 32);
+}
+#[test]
+fn entity_operations_rely_on_prompt_consent_without_a_technical_gate() {
+    let mut p = project();
+    op(
+        &mut p,
+        "entity_add",
+        json!({"entity":{"id":"pig","identifier":"minecraft:pig","pos":[0.,0.,0.]}}),
+    );
+    op(
+        &mut p,
+        "entity_update",
+        json!({"id":"pig","pos":[0.5,0.,0.5]}),
+    );
+    op(
+        &mut p,
+        "block_set",
+        json!({"pos":[0,0,0],"block":{"name":"minecraft:mob_spawner","nbt":{"SpawnData":{"type":"compound","value":{}}}}}),
+    );
+    let included = op(&mut p, "export_structure", json!({"includeEntities":true}));
+    let mut dest = project();
+    op(
+        &mut dest,
+        "import_structure",
+        json!({"base64":included["base64"],"includeEntities":true}),
+    );
+    assert_eq!(dest.entities.len(), 1);
+    let omitted = op(&mut p, "export_structure", json!({}));
+    let root = nbt::decode(
+        &STANDARD
+            .decode(omitted["base64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(root["structure"].as_compound().unwrap()["entities"]
+        .as_list()
+        .unwrap()
+        .is_empty());
+    let response = handle(json!({"op":"entity_remove","project":p,"args":{"id":"pig"}}));
+    assert_eq!(response["ok"], true);
+    assert!(response["result"]["entityWarning"]
+        .as_str()
+        .unwrap()
+        .contains("用户授权"));
+    assert_eq!(response["project"]["entities"].as_array().unwrap().len(), 0);
+}
+#[test]
+fn failure_response_is_atomic() {
+    let mut p = project();
+    op(
+        &mut p,
+        "block_set",
+        json!({"pos":[0,0,0],"block":{"name":"minecraft:chest"}}),
+    );
+    let original = serde_json::to_value(&p).unwrap();
+    let response = handle(
+        json!({"id":"bad","op":"nbt_container","project":p,"args":{"pos":[0,0,0],"items":[{"slot":30,"name":"minecraft:diamond","count":1}]}}),
+    );
+    assert_eq!(response["ok"], false);
+    assert!(response.get("project").is_none());
+    assert_eq!(original["blocks"][0]["name"], "minecraft:chest");
+}
+#[test]
+fn level_header_matches_payload() {
+    let mut p = project();
+    let result = op(&mut p, "export_level", json!({"spawn":[0,90,0]}));
+    let data = STANDARD.decode(result["base64"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize,
+        data.len() - 8
+    );
+    let tags = nbt::decode(&data[8..]).unwrap();
+    assert_eq!(tags["SpawnY"].value, 90);
+    assert_eq!(tags["LevelName"].value, "Test 建筑");
+}
+#[test]
+fn terrain_is_deterministic() {
+    let mut p = project();
+    let mut q = project();
+    let a = json!({"from":[-4,0,-4],"to":[4,8,4],"seed":19,"baseHeight":4,"scale":3,"amplitude":3,"block":{"name":"minecraft:stone"},"surface":{"name":"minecraft:grass"}});
+    op(&mut p, "terrain_noise", a.clone());
+    op(&mut q, "terrain_noise", a);
+    assert_eq!(p.blocks, q.blocks);
+    assert!(!p.blocks.is_empty());
+    assert!(p.blocks.iter().any(|b| b.name == "minecraft:grass"));
+}
+#[test]
+fn malformed_nbt_and_secondary_layers_rejected() {
+    assert!(nbt::decode(&[10, 0, 0, 99, 0, 0]).is_err());
+    let mut p = project();
+    op(
+        &mut p,
+        "block_set",
+        json!({"pos":[0,0,0],"block":{"name":"minecraft:stone"}}),
+    );
+    let result = op(&mut p, "export_structure", json!({}));
+    let mut root =
+        nbt::decode(&STANDARD.decode(result["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let mut st = root["structure"].as_compound().unwrap();
+    let mut layers = st["block_indices"].as_list().unwrap();
+    layers[1] = Tag::list(vec![Tag::int(0)]);
+    st.insert("block_indices".into(), Tag::list(layers));
+    root.insert("structure".into(), Tag::compound(st));
+    let data = STANDARD.encode(nbt::encode(&root).unwrap());
+    assert!(ops::run("import_structure", &mut p, &json!({"base64":data})).is_err());
+}
+
+#[test]
+fn structure_entity_origin_and_air_policy() {
+    let mut p = project();
+    op(
+        &mut p,
+        "block_set",
+        json!({"pos":[10,20,30],"block":{"name":"minecraft:chest","nbt":{"id":{"type":"string","value":"Chest"}}}}),
+    );
+    op(
+        &mut p,
+        "entity_add",
+        json!({"entity":{"id":"pig","identifier":"minecraft:pig","pos":[10.5,20.0,30.5]}}),
+    );
+    let args = json!({"from":[10,20,30],"to":[11,20,30],"includeEntities":true});
+    let result = op(&mut p, "export_structure", args);
+    let root = nbt::decode(&STANDARD.decode(result["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let st = root["structure"].as_compound().unwrap();
+    assert_eq!(
+        st["entities"].as_list().unwrap()[0].as_compound().unwrap()["Pos"]
+            .as_list()
+            .unwrap()[0]
+            .value,
+        10.5
+    );
+    let palette = st["palette"].as_compound().unwrap()["default"]
+        .as_compound()
+        .unwrap();
+    let data = palette["block_position_data"].as_compound().unwrap()["0"]
+        .as_compound()
+        .unwrap()["block_entity_data"]
+        .as_compound()
+        .unwrap();
+    assert_eq!(data["x"].value, 10);
+    let mut dest = project();
+    op(
+        &mut dest,
+        "block_set",
+        json!({"pos":[1,0,0],"block":{"name":"minecraft:stone"}}),
+    );
+    op(
+        &mut dest,
+        "import_structure",
+        json!({"base64":result["base64"],"includeEntities":true}),
+    );
+    assert_eq!(dest.blocks.len(), 1);
+    assert_eq!(dest.entities[0].pos, [0.5, 0., 0.5]);
+    let void = op(
+        &mut p,
+        "export_structure",
+        json!({"from":[10,20,30],"to":[11,20,30],"includeAir":false}),
+    );
+    let root = nbt::decode(&STANDARD.decode(void["base64"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(
+        root["structure"].as_compound().unwrap()["block_indices"]
+            .as_list()
+            .unwrap()[0]
+            .as_list()
+            .unwrap()[1]
+            .value,
+        -1
+    );
+}

@@ -1,0 +1,18 @@
+{
+  "name": "mcbuild-mcp", "version": "0.1.0", "private": true, "type": "module",
+  "description": "Local Minecraft Bedrock building workbench, MCP server and Rust geometry/NBT engine",
+  "workspaces": ["apps/server", "apps/web"],
+  "scripts": {
+    "build:engine": "cargo build --release -p mcbuild-engine",
+    "build": "npm run build:engine && npm run build -w @mcbuild/server && npm run build -w @mcbuild/web",
+    "start": "node apps/server/dist/index.js --http",
+    "mcp": "node apps/server/dist/index.js --stdio",
+    "dev": "tsx apps/server/src/index.ts --http",
+    "dev:web": "npm run dev -w @mcbuild/web",
+    "typecheck": "tsc -p apps/server/tsconfig.json --noEmit && npm run build -w @mcbuild/web",
+    "test": "cargo test && cargo build -p mcbuild-engine && tsx --test tests/*.test.ts",
+    "test:browser": "node scripts/browser-smoke.cjs"
+  },
+  "engines": {"node": ">=22"},
+  "devDependencies": {"@types/node": "^22.19.0", "tsx": "^4.21.0", "typescript": "^5.9.3"}
+}
