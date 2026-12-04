@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 
 const legalName=/^(?:licen[cs]es?|copying|notices?|copyright|unlicense|third[-_ ]?party[-_ ]?(?:licen[cs]es?|notices?))(?:$|[-_.])/i;
 // These build dependencies inject executable helpers/templates into shipped JS.
@@ -95,15 +95,24 @@ function lockPackages(contents){
     return {name:field('name'),version:field('version'),source:field('source'),checksum:field('checksum')};
   });
 }
-async function unpack(root,cache,archive,component,bytes){
+// GNU tar can treat a drive-letter archive path as a remote host. Keep the
+// archive argument relative, and prefer Windows' libarchive build over Git's tar.
+export function archiveInvocation(archive,platform=process.platform,env=process.env){
+  const paths=platform==='win32'?win32:posix,systemRoot=env.SystemRoot||env.SYSTEMROOT||env.WINDIR;
+  const command=platform==='win32'&&systemRoot?win32.join(systemRoot,'System32','tar.exe'):'tar';
+  const name=paths.basename(archive);
+  return {command,cwd:paths.dirname(archive),listArgs:['-tf',name],extractArgs:['-xf',name,'-C','.']};
+}
+async function unpack(cache,archive,component,bytes){
   const destination=join(cache,component),marker=join(destination,'.dynamicx-license-source');
   const checksum=sha256(bytes);
   if(text(await optional(marker)||Buffer.alloc(0))===checksum)return destination;
   await mkdir(cache,{recursive:true});await writeFile(archive,bytes);
-  const entries=run(root,'tar',['-tf',archive]).split('\n');
+  const tar=archiveInvocation(archive);
+  const entries=run(tar.cwd,tar.command,tar.listArgs).split(/\r?\n/);
   if(entries.some(name=>!(name===component||name.startsWith(component+'/'))||name.includes('\\')||name.split('/').includes('..')||isAbsolute(name)))throw new Error(`Unsafe paths in verified license source ${component}`);
   await rm(destination,{recursive:true,force:true});
-  run(root,'tar',['-xf',archive,'-C',cache]);await writeFile(marker,checksum);return destination;
+  run(tar.cwd,tar.command,tar.extractArgs);await writeFile(marker,checksum);return destination;
 }
 async function crateDirectory(root,cache,registryDirectories,entry){
   if(!entry?.name||!entry.version||!entry.source?.startsWith('registry+')||!/^[a-f0-9]{64}$/.test(entry.checksum||''))throw new Error(`Unsupported or incomplete locked crate source: ${entry?.name||'unknown'}`);
@@ -115,7 +124,7 @@ async function crateDirectory(root,cache,registryDirectories,entry){
   if(entry.source!=='registry+https://github.com/rust-lang/crates.io-index')throw new Error(`Missing installed license source for ${entry.name}; only crates.io downloads are supported`);
   const bytes=await download(cache,`https://static.crates.io/crates/${entry.name}/${folder}.crate`,32*1024*1024);
   if(sha256(bytes)!==entry.checksum)throw new Error(`Cargo.lock checksum mismatch for license source ${folder}`);
-  return unpack(root,join(cache,'crates'),join(cache,'crates',folder+'.crate'),folder,bytes);
+  return unpack(join(cache,'crates'),join(cache,'crates',folder+'.crate'),folder,bytes);
 }
 async function crateDocuments(directory){
   const documents=await legalFiles(directory),manifest=await readFile(join(directory,'Cargo.toml'),'utf8');
@@ -133,7 +142,7 @@ async function rustDependencies(root,cache,registryDirectories){
   // requirements. --offline/--locked also prevent license generation changing resolution.
   const tree=run(root,'cargo',['tree','--locked','--offline','--target','wasm32-unknown-unknown','-p','dynamicx-engine','--edges','normal,build','--prefix','none','--no-dedupe','--format','{p}\t{l}\t{r}']);
   const locked=lockPackages(await readFile(join(root,'Cargo.lock'),'utf8')),seen=new Set(),sections=[];
-  for(const line of tree.split('\n')){
+  for(const line of tree.split(/\r?\n/)){
     const [description,license,repository]=line.split('\t'),match=/^([\w-]+) v([\w.+-]+)(?: |$)/.exec(description);
     if(!match)throw new Error(`Unrecognized Cargo dependency: ${description}`);
     const [,name,version]=match,key=`${name}@${version}`;if(name==='dynamicx-engine'||seen.has(key))continue;seen.add(key);
@@ -156,7 +165,7 @@ async function rustSources(root,cache,targetDir,sysroot,version){
   const url=`${base}/${component}.tar.xz`,bytes=await download(cache,url,128*1024*1024);
   const expected=text(await download(cache,url+'.sha256')).trim().split(/\s+/)[0];
   if(!/^[a-f0-9]{64}$/.test(expected)||sha256(bytes)!==expected)throw new Error(`Official rust-src checksum mismatch for ${version.release}`);
-  const directory=await unpack(root,join(cache,'rust-src'),join(cache,'rust-src',component+'.tar.xz'),component,bytes);
+  const directory=await unpack(join(cache,'rust-src'),join(cache,'rust-src',component+'.tar.xz'),component,bytes);
   const library=join(directory,'rust-src/lib/rustlib/src/rust/library');
   if(!existsSync(join(library,'core/Cargo.toml'))||!existsSync(join(library,'Cargo.lock')))throw new Error('Official rust-src archive lacks standard-library sources');
   return library;
@@ -177,22 +186,21 @@ async function rustStandardLibrary(root,cache,targetDir,registryDirectories){
   }
   const notice=await firstText(docRoots.map(directory=>join(directory,'COPYRIGHT-library.html'))),licenseIds=new Set();
   const addIds=expression=>{for(const id of expression.match(/[A-Za-z][A-Za-z0-9.+-]*/g)||[])if(!['AND','OR','WITH'].includes(id))licenseIds.add(id);};
-  if(notice&&text(notice.bytes).includes('Rust Standard Library')){
-    documents.push({name:'COPYRIGHT-library.html (original complete document)',bytes:notice.bytes});
-    for(const match of text(notice.bytes).matchAll(/<b>License:<\/b>\s*([^<]+)/g))addIds(match[1]);
-  }else{
-    const metadata=JSON.parse(text(await download(cache,`${upstream}/license-metadata.json`))),attributions=[];
-    function visit(node,parentPath=''){
-      const path=node.name?[parentPath,node.name].filter(value=>value&&value!=='.').join('/'):parentPath;
-      const paths=node.type==='group'?[...(node.files||[]),...(node.directories||[])].map(name=>[path,name].filter(Boolean).join('/')):[path||'.'];
-      const relevant=paths.filter(value=>value==='.'||value==='library'||value.startsWith('library/'));
-      if(relevant.length&&node.license){attributions.push({paths:relevant,...node.license});addIds(node.license.spdx);}
-      for(const child of node.children||[])visit(child,path);
-    }
-    visit(metadata.files);
-    if(!attributions.length)throw new Error('Rust license metadata contains no standard-library attributions');
-    documents.push({name:'Standard-library attributions from exact-commit license-metadata.json',bytes:Buffer.from(JSON.stringify(attributions,null,2)+'\n')});
+  if(notice&&text(notice.bytes).includes('Rust Standard Library'))documents.push({name:'COPYRIGHT-library.html (original complete document)',bytes:notice.bytes});
+  // Official binary distributions append external-crate licenses to this HTML;
+  // those identifiers need not exist in Rust's LICENSES directory. Keep that
+  // document whole, but use exact-source metadata to locate in-tree license text.
+  const metadata=JSON.parse(text(await download(cache,`${upstream}/license-metadata.json`))),attributions=[];
+  function visit(node,parentPath=''){
+    const path=node.name?[parentPath,node.name].filter(value=>value&&value!=='.').join('/'):parentPath;
+    const paths=node.type==='group'?[...(node.files||[]),...(node.directories||[])].map(name=>[path,name].filter(Boolean).join('/')):[path||'.'];
+    const relevant=paths.filter(value=>value==='.'||value==='library'||value.startsWith('library/'));
+    if(relevant.length&&node.license){attributions.push({paths:relevant,...node.license});addIds(node.license.spdx);}
+    for(const child of node.children||[])visit(child,path);
   }
+  visit(metadata.files);
+  if(!attributions.length)throw new Error('Rust license metadata contains no standard-library attributions');
+  documents.push({name:'Standard-library attributions from exact-commit license-metadata.json',bytes:Buffer.from(JSON.stringify(attributions,null,2)+'\n')});
   if(!licenseIds.has('MIT')||!licenseIds.has('Apache-2.0'))throw new Error('Incomplete Rust standard-library license metadata');
   for(const id of [...licenseIds].sort()){
     const local=await firstText(docRoots.flatMap(directory=>[join(directory,'licenses',id+'.txt'),join(directory,'LICENSES',id+'.txt')]));
@@ -206,7 +214,7 @@ async function rustStandardLibrary(root,cache,targetDir,registryDirectories){
   // Include build-std's default features even when panic=abort/linker GC removes code.
   // This only resolves their graph; it neither compiles nor downloads any crates.
   if(existsSync(join(library,'vendor')))args.push('--config','source.crates-io.replace-with="dynamicx-license-vendor"','--config','source.dynamicx-license-vendor.directory='+JSON.stringify(join(library,'vendor')));
-  const tree=run(root,'cargo',args,{RUSTC_BOOTSTRAP:'1'}),selected=new Set(tree.split('\n').map(line=>/^([\w-]+) v([\w.+-]+)(?: |$)/.exec(line)).filter(Boolean).map(match=>`${match[1]}@${match[2]}`));
+  const tree=run(root,'cargo',args,{RUSTC_BOOTSTRAP:'1'}),selected=new Set(tree.split(/\r?\n/).map(line=>/^([\w-]+) v([\w.+-]+)(?: |$)/.exec(line)).filter(Boolean).map(match=>`${match[1]}@${match[2]}`));
   if(!selected.has('std@0.0.0'))throw new Error('Cannot identify the Rust standard-library dependency graph');
   for(const entry of lockPackages(await readFile(join(library,'Cargo.lock'),'utf8')).filter(entry=>entry.source&&selected.has(`${entry.name}@${entry.version}`))){
     const vendored=join(library,'vendor',`${entry.name}-${entry.version}`);
