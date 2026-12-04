@@ -16,7 +16,7 @@ chmod +x dynamicx
 ./dynamicx --http
 ```
 
-Windows 使用 `dynamicx.exe --http`。打开 **http://127.0.0.1:4173**。项目与缓存默认写入可执行文件旁的 `.dynamicx/`，不依赖启动时的工作目录。
+Windows 使用 `dynamicx.exe --http`。打开 **http://127.0.0.1:4173**。 项目与缓存默认写入可执行文件旁的 `.dynamicx/`，不依赖启动时的工作目录。
 
 将自己的官方 APK 或已解包资源放入旁边的 `MinecraftBE-Resources/`，也可指定 `--resources /path/to/MinecraftBE-Resources`。支持目标版本 **1.26.0.2** 和 **1.20.12.01**：一套最新官方分层资源即可按项目版本适配，保留单一来源，无需为旧项目复制目录。新项目默认采用最新支持版本。
 
