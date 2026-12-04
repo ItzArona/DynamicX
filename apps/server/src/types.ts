@@ -11,7 +11,9 @@ export interface BlockDefinition {
   name: string; faces: Partial<Record<'up'|'down'|'north'|'south'|'east'|'west', string>>;
   faceTints?: Partial<Record<'up'|'down'|'north'|'south'|'east'|'west', string>>;
   transparent?: boolean; source: string; geometry?: string; warning?: string;
+  available?: boolean | null; version?: string;
 }
 export const VERSIONS = ['1.26.0.2', '1.20.12.01'] as const;
+export const LATEST_VERSION = VERSIONS[0];
 export const keyOf = (p: Vec3) => p.join(',');
 export const blockKey = (b: Pick<Block, 'name'|'states'>) => b.name + '|' + JSON.stringify(Object.fromEntries(Object.entries(b.states || {}).sort(([a], [c]) => a.localeCompare(c))));

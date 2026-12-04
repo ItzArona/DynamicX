@@ -8,7 +8,8 @@ import yauzl from 'yauzl';
 import { tgaToPng } from './png.js';
 import { blockKey, type BlockDefinition, type Project, type State } from './types.js';
 
-export interface AddonPackInfo { uuid:string; version:number[]; type:'resources'|'data'; name:string }
+export interface AddonPackInfo { uuid:string; version:number[]; type:'resources'|'data'; name:string; minEngineVersion?:number[] }
+export interface AddonCompatibility { compatible:boolean; compatibilityWarning?:string }
 export interface AddonInfo { id:string; name:string; description:string; source:string; importedAt:string; blockCount:number; packs:AddonPackInfo[]; warnings:string[] }
 interface StoredPack extends AddonPackInfo { folder:string; dependencies:{uuid:string;version:number[]|string}[]; minEngineVersion?:number[] }
 interface Registration extends AddonInfo { packs:StoredPack[] }
@@ -54,9 +55,16 @@ async function manifests(root:string,depth=0):Promise<string[]>{
   const found:string[]=[];for(const entry of await readdir(root,{withFileTypes:true}))if(entry.isDirectory())found.push(...await manifests(join(root,entry.name),depth+1));return found;
 }
 const canonical=(name:string)=>name.includes(':')?name:'minecraft:'+name;
-function publicInfo(r:Registration):AddonInfo{return {id:r.id,name:r.name,description:r.description,source:r.source,importedAt:r.importedAt,blockCount:r.blockCount,packs:r.packs.map(({uuid,version,type,name})=>({uuid,version,type,name})),warnings:[...r.warnings]};}
+function publicInfo(r:Registration):AddonInfo{return {id:r.id,name:r.name,description:r.description,source:r.source,importedAt:r.importedAt,blockCount:r.blockCount,packs:r.packs.map(({uuid,version,type,name,minEngineVersion})=>({uuid,version,type,name,...(minEngineVersion?{minEngineVersion}:{} )})),warnings:[...r.warnings]};}
 function enabled(project:Project):string[]{const ids=project.metadata?.enabledAddons;return Array.isArray(ids)?ids.filter((x):x is string=>typeof x==='string'&&UUID.test(x)):[];}
 function version(v:any):number[]{if(!Array.isArray(v)||v.length!==3||v.some(x=>!Number.isInteger(x)||x<0||x>65535))throw new Error('Addon manifest version 必须为三个非负整数');return v;}
+
+function compatibility(registration:Registration,targetVersion:string):AddonCompatibility {
+  const target=targetVersion.split('.').map(Number);
+  if(target.length<3||target.some(n=>!Number.isInteger(n)||n<0))return {compatible:false,compatibilityWarning:`无法判定目标版本 ${targetVersion} 的 Addon 兼容性`};
+  const incompatible=registration.packs.filter(pack=>{const minimum=pack.minEngineVersion;if(!minimum)return false;for(let i=0;i<Math.max(target.length,minimum.length);i++){const difference=(target[i]||0)-(minimum[i]||0);if(difference)return difference<0;}return false;});
+  return incompatible.length?{compatible:false,compatibilityWarning:`Addon ${registration.name} 与项目版本 ${targetVersion} 不兼容：${incompatible.map(pack=>`${pack.name} 要求 Minecraft ${pack.minEngineVersion!.join('.')} 或更新版本`).join('；')}`}:{compatible:true};
+}
 
 /** Evaluates only a small, explicit Molang predicate grammar. No eval or dynamic code. */
 function condition(expression:string,states:Record<string,State>):boolean {
@@ -99,8 +107,8 @@ export class Addons {
       try{const loaded=await this.load(id);registration.blockCount=loaded.blocks.size;await this.save();return publicInfo(registration);}catch(error){this.registry.delete(id);this.loaded.delete(id);await rm(dest,{recursive:true,force:true});throw error;}
     }catch(error){await rm(stage,{recursive:true,force:true});throw error;}
   }
-  async list(project:Project):Promise<{addons:(AddonInfo&{enabled:boolean})[]}>{const ids=new Set(enabled(project));return {addons:[...this.registry.values()].map(r=>({...publicInfo(r),enabled:ids.has(r.id)}))};}
-  async setEnabled(project:Project,id:string,value:boolean):Promise<{id:string;enabled:boolean}>{if(!this.registry.has(id))throw new Error('Addon 不存在');const ids=enabled(project).filter(x=>x!==id);if(value)ids.push(id);project.metadata={...project.metadata,enabledAddons:ids};return {id,enabled:value};}
+  async list(project:Project):Promise<{version:string;addons:(AddonInfo&AddonCompatibility&{enabled:boolean;active:boolean})[]}>{const ids=new Set(enabled(project));return {version:project.version,addons:[...this.registry.values()].map(r=>{const status=compatibility(r,project.version);return {...publicInfo(r),...status,enabled:ids.has(r.id),active:ids.has(r.id)&&status.compatible};})};}
+  async setEnabled(project:Project,id:string,value:boolean):Promise<{id:string;enabled:boolean}>{const registration=this.registry.get(id);if(!registration)throw new Error('Addon 不存在');const status=compatibility(registration,project.version);if(value&&!status.compatible)throw new Error(status.compatibilityWarning);const ids=enabled(project).filter(x=>x!==id);if(value)ids.push(id);project.metadata={...project.metadata,enabledAddons:ids};return {id,enabled:value};}
   async remove(project:Project,id:string){return this.setEnabled(project,id,false);}
   private async load(id:string):Promise<Loaded>{
     if(this.loaded.has(id))return this.loaded.get(id)!;const registration=this.registry.get(id);if(!registration)throw new Error('Addon 不存在');
@@ -119,8 +127,8 @@ export class Addons {
     try{safePath(path);}catch{return undefined;}const indexes=loaded.registration.packs.map((p,i)=>p.type==='resources'?i:-1).filter(i=>i>=0).reverse();if(preferred!==undefined){const at=indexes.indexOf(preferred);if(at>=0)indexes.splice(at,1);indexes.unshift(preferred);}
     for(const index of indexes)for(const suffix of /\.(png|tga)$/i.test(path)?['']:['.png','.tga']){const file=join(this.root,loaded.registration.id,loaded.registration.packs[index].folder,path+suffix);if(existsSync(file)&&await stat(file).then(s=>s.isFile()))return {path:path+suffix,index};}return undefined;
   }
-  private async block(loaded:Loaded,name:string,states:Record<string,State>,resources:Loaded[]):Promise<BlockDefinition>{
-    const key=resources.map(p=>p.registration.id).join(',')+'|'+blockKey({name,states});if(loaded.definitions.has(key))return loaded.definitions.get(key)!;const source=loaded.blocks.get(name)!;const result:BlockDefinition={name,faces:{},source:`Addon: ${loaded.registration.name}`,geometry:'cube'};let warning='';
+  private async block(loaded:Loaded,name:string,states:Record<string,State>,resources:Loaded[],targetVersion:string):Promise<BlockDefinition>{
+    const key=targetVersion+'|'+resources.map(p=>p.registration.id).join(',')+'|'+blockKey({name,states});if(loaded.definitions.has(key))return loaded.definitions.get(key)!;const source=loaded.blocks.get(name)!;const result:BlockDefinition={name,version:targetVersion,available:true,faces:{},source:`Addon: ${loaded.registration.name}`,geometry:'cube'};let warning='';
     const fail=(message:string)=>{result.faces={};result.warning=message;loaded.definitions.set(key,result);return result;};
     let components:Record<string,any>={},effective:Record<string,State>={};
     if(source.kind==='behavior'){
@@ -145,18 +153,29 @@ export class Addons {
     }
     if(warning)return fail(warning);loaded.definitions.set(key,result);return result;
   }
-  async definition(project:Project,name:string,states:Record<string,State>={}):Promise<BlockDefinition|undefined>{
-    const resources:Loaded[]=[];for(const id of enabled(project)){if(this.registry.has(id))resources.push(await this.load(id));}for(const loaded of [...resources].reverse())if(loaded.blocks.has(name))return this.block(loaded,name,states,resources);return undefined;
+  async availability(project:Project,name:string):Promise<{available:boolean;reason?:string}|undefined>{
+    let incompatible:{available:false;reason?:string}|undefined;
+    for(const id of enabled(project).reverse()){const registration=this.registry.get(id);if(!registration)continue;const loaded=await this.load(id);if(!loaded.blocks.has(name))continue;const status=compatibility(registration,project.version);if(status.compatible)return {available:true};incompatible??={available:false,reason:status.compatibilityWarning};}
+    return incompatible;
   }
-  async search(project:Project,q=''):Promise<BlockDefinition[]>{const names=new Set<string>();for(const id of enabled(project)){if(!this.registry.has(id))continue;for(const name of (await this.load(id)).blocks.keys())if(name.toLowerCase().includes(q.toLowerCase()))names.add(name);}const results:BlockDefinition[]=[];for(const name of [...names].sort()){const definition=await this.definition(project,name);if(definition)results.push(definition);}return results;}
+  async definition(project:Project,name:string,states:Record<string,State>={}):Promise<BlockDefinition|undefined>{
+    const resources:Loaded[]=[];let rejected:BlockDefinition|undefined;
+    for(const id of enabled(project)){const registration=this.registry.get(id);if(!registration)continue;const loaded=await this.load(id),status=compatibility(registration,project.version);if(status.compatible)resources.push(loaded);else if(loaded.blocks.has(name))rejected={name,version:project.version,available:false,faces:{},source:`Addon: ${registration.name}`,warning:status.compatibilityWarning};}
+    for(const loaded of [...resources].reverse())if(loaded.blocks.has(name))return this.block(loaded,name,states,resources,project.version);return rejected;
+  }
+  async search(project:Project,q=''):Promise<BlockDefinition[]>{
+    const names=new Set<string>();for(const id of enabled(project)){const registration=this.registry.get(id);if(!registration||!compatibility(registration,project.version).compatible)continue;for(const name of (await this.load(id)).blocks.keys())if(name.toLowerCase().includes(q.toLowerCase()))names.add(name);}
+    const results:BlockDefinition[]=[];for(const name of [...names].sort()){const definition=await this.definition(project,name);if(definition?.available)results.push(definition);}return results;
+  }
   async texture(id:string,path:string):Promise<Buffer>{
     const registration=this.registry.get(id);if(!registration)throw new Error('Addon 不存在');safePath(path);const match=path.match(/^(\d+)\/(textures\/.*\.(?:png|tga))$/i);if(!match)throw new Error('Addon 纹理路径非法');const pack=registration.packs[Number(match[1])];if(!pack||pack.type!=='resources')throw new Error('Addon 资源包不存在');const root=await realpath(join(this.root,id,pack.folder)),file=await realpath(join(root,match[2]));if(!file.startsWith(root+sep))throw new Error('Addon 纹理路径越界');const info=await stat(file);if(!info.isFile()||info.size>MAX_FILE)throw new Error('Addon 纹理大小非法');const data=await readFile(file);return /\.tga$/i.test(file)?tgaToPng(data):data;
   }
   async exportedFiles(project:Project):Promise<Record<string,Uint8Array>>{
-    const output:Record<string,Uint8Array>={},bindings:{resources:{pack_id:string;version:number[]}[];data:{pack_id:string;version:number[]}[]}={resources:[],data:[]};const seen=new Map<string,StoredPack>(),budget={files:0,bytes:0};
-    for(const id of enabled(project)){const registration=this.registry.get(id);if(!registration)throw new Error(`项目启用的 Addon 不存在: ${id}`);for(const pack of registration.packs){const previous=seen.get(pack.uuid.toLowerCase());if(previous){throw new Error(`多个启用 Addon 包含重复 UUID 的包 ${pack.uuid}；请停用其中一个`);}seen.set(pack.uuid.toLowerCase(),pack);const source=join(this.root,id,pack.folder),prefix=(pack.type==='resources'?'resource_packs':'behavior_packs')+'/mcbuild_'+pack.uuid;
+    const output:Record<string,Uint8Array>={},bindings:{resources:{pack_id:string;version:number[]}[];data:{pack_id:string;version:number[]}[]}={resources:[],data:[]};const seen=new Map<string,StoredPack>(),budget={files:0,bytes:0},skipped:{id:string;name:string;reason:string}[]=[];
+    for(const id of enabled(project)){const registration=this.registry.get(id);if(!registration)throw new Error(`项目启用的 Addon 不存在: ${id}`);const status=compatibility(registration,project.version);if(!status.compatible){skipped.push({id,name:registration.name,reason:status.compatibilityWarning!});continue;}for(const pack of registration.packs){const previous=seen.get(pack.uuid.toLowerCase());if(previous){throw new Error(`多个启用 Addon 包含重复 UUID 的包 ${pack.uuid}；请停用其中一个`);}seen.set(pack.uuid.toLowerCase(),pack);const source=join(this.root,id,pack.folder),prefix=(pack.type==='resources'?'resource_packs':'behavior_packs')+'/mcbuild_'+pack.uuid;
         for(const file of await files(source)){const path=relative(source,file).split(sep).join('/');safePath(path);const info=await stat(file);charge(budget,info.size);output[prefix+'/'+path]=await readFile(file);}bindings[pack.type].push({pack_id:pack.uuid,version:pack.version});
       }}
+    if(skipped.length)output['mcbuild/addon-compatibility.json']=Buffer.from(JSON.stringify({version:project.version,skipped},null,2));
     if(bindings.resources.length)output['world_resource_packs.json']=Buffer.from(JSON.stringify(bindings.resources));if(bindings.data.length)output['world_behavior_packs.json']=Buffer.from(JSON.stringify(bindings.data));return output;
   }
 }

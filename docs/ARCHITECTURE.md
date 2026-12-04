@@ -21,6 +21,8 @@ Rust 进程是无文件权限需求的纯计算 worker。每条 NDJSON 请求包
 
 资源解析使用 JSONC（官方文件包含注释 / 尾逗号），逐版本层读取方块和地形纹理定义。PNG 原样提供；TGA 使用无损转换。WebUI 不从外部 CDN 拉取素材。缺失资源有显式列表。
 
+项目创建的版本默认值集中在 `types.ts` 的 `LATEST_VERSION`，MCP schema、instructions 与版本状态都使用同一策略。提供 `projectId` 的资源查询以持久化项目版本为准。服务在调用引擎前检查输入方块，并在保存前检查解码导入或区域操作新增的 ID；不通过检查的结果不会提交到项目或历史。官方目录存在但无法渲染的方块仍可用，缺目录则返回未知。Addon 以 manifest 的 `min_engine_version` 检查兼容性，历史不兼容包不激活。此处为版本目录检查，不是实体授权门禁，也不是完整游戏状态校验。
+
 世界文件使用未压缩的标准 LevelDB write-ahead log；这是 Mojang LevelDB 可读取的日志格式，不依赖操作系统原生 LevelDB 库。manifest 的比较器为 `leveldb.BytewiseComparator`。区块索引顺序为 XZY（Y 最快），结构索引则遵循 Bedrock `.mcstructure` 格式，二者不能混淆。文件中直接放置块、block entity 与 actor 数据，而不是在加载后执行一串建造命令。
 
 格式依据：

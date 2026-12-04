@@ -1,17 +1,17 @@
 # MCP 工具表
 
-共 55 个工具。项目操作需要 `projectId`。MCP `tools/list` 提供完整 JSON Schema。所有建造由 LLM 操作；WebUI 用于预览和标记。实体只通过对话授权，无技术门禁。
+共 55 个工具。项目操作需要 `projectId`。MCP `tools/list` 提供完整 JSON Schema。所有建造由 LLM 操作；WebUI 用于预览和标记。实体只通过对话授权，无技术门禁。创建项目时省略 version 默认使用最新支持版 1.26.0.2；仅当用户明确指定其他版本时选择旧版。资源查询传 projectId 自动采用项目版本，新增方块与导出受该版本目录及兼容 Addon 检查。
 
 ## 项目
 
 | 工具 | 用途 |
 | --- | --- |
-| `project_create` | 创建 Bedrock 建筑项目。坐标采用 x/y/z；范围两端均包含。 |
+| `project_create` | 创建 Bedrock 建筑项目。除非用户明确指定其他版本，LLM 应优先选择最新支持版本 1.26.0.2；省略 version 自动使用最新版。坐标采用 x/y/z；范围两端均包含。 |
 | `project_list` | 列出本机已保存项目。 |
 | `project_open` | 读取完整项目。大型建筑优先使用 project_stats 和区域查询。 |
 | `project_save` | 保存项目，可修改名称。每次编辑也会自动原子保存。 |
 | `project_delete` | 删除项目及历史；必须传 confirm=true。 |
-| `project_validate` | 检查边界、重复坐标、方块/NBT 数据与版本资源缺失。 |
+| `project_validate` | 检查边界、重复坐标、方块/NBT 数据、目标版本方块目录与 Addon 兼容性；缺资源的 ID 标记为无法确认。 |
 | `project_stats` | 统计方块、实体、材料用量和边界。 |
 | `project_undo` | 撤销最近一次编辑。若涉及实体，先在对话中获得用户授权。 |
 | `project_redo` | 重做最近撤销的编辑。若涉及实体，先在对话中获得用户授权。 |
@@ -21,10 +21,10 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `resource_versions` | 查看 1.26.0.2 和 1.20.12.01 官方资源是否可用。 |
+| `resource_versions` | 查看支持的版本、官方资源是否可用及 recommended 推荐标志。除非用户明确指定其他版本，优先选择最新支持版本 1.26.0.2。 |
 | `resource_import` | 从本地官方 APK/ZIP 或 resource_packs 目录导入指定版本材质。请准确指定来源版本；不会下载或分发官方资源。 |
-| `resource_search` | 搜索官方方块定义和纹理；projectId 可同时查询已启用 Addons 的方块。 |
-| `resource_block` | 获取方块的各面材质与预览限制；projectId 可解析已启用 Addons。 |
+| `resource_search` | 搜索目标版本可用方块与官方纹理。有 projectId 时自动采用项目版本并包含兼容的已启用 Addons；无项目时 version 默认为最新版。 |
+| `resource_block` | 获取目标版本方块的 available 状态、各面材质与预览限制。projectId 自动采用项目版本并解析兼容的已启用 Addons；available=null 表示资源缺失而无法确认。 |
 
 ## 预览
 
@@ -133,7 +133,7 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `addon_manage` | 注册本地 Addon 目录、.mcpack 或 .mcaddon，按项目启用或禁用。可渲染自定义 cube 材质；复杂几何/脚本明确标记限制。 |
+| `addon_manage` | 注册本地 Addon 目录、.mcpack 或 .mcaddon，按项目启用或禁用。仅启用 min_engine_version 不高于项目版本的 Addon。可渲染自定义 cube 材质；复杂几何/脚本明确标记限制。 |
 
 ## 参考图
 

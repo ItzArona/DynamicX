@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LATEST_VERSION, VERSIONS } from './types.js';
 export const pos=z.tuple([z.number().int().min(-30000000).max(30000000),z.number().int().min(-2048).max(2047),z.number().int().min(-30000000).max(30000000)]);
 const realPos=z.tuple([z.number().finite(),z.number().finite(),z.number().finite()]);
 const states=z.record(z.union([z.string().max(256),z.number().int(),z.boolean()]));
@@ -8,26 +9,26 @@ const block=z.object({name:identifier,states:states.optional(),nbt:nbt.optional(
 const entity=z.object({id:z.string().min(1).max(128),identifier,pos:realPos,nbt:nbt.optional()}).strict();
 const project={projectId:z.string().uuid()};
 const region={from:pos,to:pos};
-const version=z.enum(['1.26.0.2','1.20.12.01']);
+const version=z.enum(VERSIONS);
 export interface ToolInfo {name:string;description:string;schema:z.ZodObject<any>;readOnly:boolean;group:string}
 const tool=(name:string,group:string,description:string,shape:z.ZodRawShape={},readOnly=false):ToolInfo=>({name,group,description,schema:z.object(shape).strict(),readOnly});
 const p=(name:string,group:string,description:string,shape:z.ZodRawShape={},readOnly=false)=>tool(name,group,description,{...project,...shape},readOnly);
 const entityWarning='警告：使用实体前必须通过对话获得用户明确授权。LLM 不得自行假定用户已授权；本工具不设技术门禁。';
 export const catalog:ToolInfo[]=[
-  tool('project_create','项目','创建 Bedrock 建筑项目。坐标采用 x/y/z；范围两端均包含。',{name:z.string().trim().min(1).max(100),version}),
+  tool('project_create','项目',`创建 Bedrock 建筑项目。除非用户明确指定其他版本，LLM 应优先选择最新支持版本 ${LATEST_VERSION}；省略 version 自动使用最新版。坐标采用 x/y/z；范围两端均包含。`,{name:z.string().trim().min(1).max(100),version:version.default(LATEST_VERSION).describe('目标 Minecraft 版本；仅当用户明确指定其他版本时选择旧版。')}),
   tool('project_list','项目','列出本机已保存项目。',{},true),
   p('project_open','项目','读取完整项目。大型建筑优先使用 project_stats 和区域查询。',{},true),
   p('project_save','项目','保存项目，可修改名称。每次编辑也会自动原子保存。',{name:z.string().trim().min(1).max(100).optional()}),
   p('project_delete','项目','删除项目及历史；必须传 confirm=true。',{confirm:z.literal(true)}),
-  p('project_validate','项目','检查边界、重复坐标、方块/NBT 数据与版本资源缺失。',{},true),
+  p('project_validate','项目','检查边界、重复坐标、方块/NBT 数据、目标版本方块目录与 Addon 兼容性；缺资源的 ID 标记为无法确认。',{},true),
   p('project_stats','项目','统计方块、实体、材料用量和边界。',{},true),
   p('project_undo','项目','撤销最近一次编辑。若涉及实体，先在对话中获得用户授权。'),
   p('project_redo','项目','重做最近撤销的编辑。若涉及实体，先在对话中获得用户授权。'),
   p('project_checkpoint','项目','保存带名称的检查点，返回本地备份路径。',{label:z.string().trim().min(1).max(80)}),
-  tool('resource_versions','资源','查看 1.26.0.2 和 1.20.12.01 官方资源是否可用。',{},true),
+  tool('resource_versions','资源',`查看支持的版本、官方资源是否可用及 recommended 推荐标志。除非用户明确指定其他版本，优先选择最新支持版本 ${LATEST_VERSION}。`,{},true),
   tool('resource_import','资源','从本地官方 APK/ZIP 或 resource_packs 目录导入指定版本材质。请准确指定来源版本；不会下载或分发官方资源。',{version,path:z.string().min(1).max(4096)}),
-  tool('resource_search','资源','搜索官方方块定义和纹理；projectId 可同时查询已启用 Addons 的方块。',{version,projectId:project.projectId.optional(),q:z.string().max(128).default(''),offset:z.number().int().min(0).default(0),limit:z.number().int().min(1).max(200).default(100)},true),
-  tool('resource_block','资源','获取方块的各面材质与预览限制；projectId 可解析已启用 Addons。',{version,projectId:project.projectId.optional(),name:identifier,states:states.default({})},true),
+  tool('resource_search','资源','搜索目标版本可用方块与官方纹理。有 projectId 时自动采用项目版本并包含兼容的已启用 Addons；无项目时 version 默认为最新版。',{version:version.default(LATEST_VERSION),projectId:project.projectId.optional(),q:z.string().max(128).default(''),offset:z.number().int().min(0).default(0),limit:z.number().int().min(1).max(200).default(100)},true),
+  tool('resource_block','资源','获取目标版本方块的 available 状态、各面材质与预览限制。projectId 自动采用项目版本并解析兼容的已启用 Addons；available=null 表示资源缺失而无法确认。',{version:version.default(LATEST_VERSION),projectId:project.projectId.optional(),name:identifier,states:states.default({})},true),
   p('project_preview','预览','返回浏览器预览链接、边界与缺失官方材质列表。',{},true),
   p('block_get','方块','读取一个坐标的方块与 NBT。',{pos},true),
   p('block_set','方块','放置方块，支持完整 Bedrock states 和 typed NBT。',{pos,block}),
@@ -66,7 +67,7 @@ export const catalog:ToolInfo[]=[
   p('import_structure','导入','解析并导入 base64 编码 .mcstructure；默认不导入实体。',{base64:z.string().min(1).max(90_000_000),origin:pos.optional(),includeEntities:z.boolean().default(false)}),
   p('annotation','标记','读取用户的单方块/选区标记，或添加、删除标记。标记只表达反馈，不改变建筑。',{action:z.enum(['list','add','remove','clear']).default('list'),id:z.string().uuid().optional(),kind:z.enum(['block','region']).optional(),from:pos.optional(),to:pos.optional(),text:z.string().max(2000).optional()}),
   tool('asset_library','资产','保存可重复使用的结构到项目或全局资产库；实例化时可旋转/镜像并偏移位置。复用实体前需通过对话获用户授权。',{action:z.enum(['list','save','instantiate','remove']),projectId:project.projectId.optional(),scope:z.enum(['project','global']).default('project'),id:z.string().uuid().optional(),name:z.string().min(1).max(100).optional(),description:z.string().max(2000).default(''),tags:z.array(z.string().max(40)).max(20).default([]),from:pos.optional(),to:pos.optional(),origin:pos.optional(),rotation:z.union([z.literal(0),z.literal(90),z.literal(180),z.literal(270)]).default(0),mirror:z.enum(['x','y','z']).optional(),includeEntities:z.boolean().default(false)}),
-  p('addon_manage','Addons','注册本地 Addon 目录、.mcpack 或 .mcaddon，按项目启用或禁用。可渲染自定义 cube 材质；复杂几何/脚本明确标记限制。',{action:z.enum(['list','import','enable','disable','remove']),id:z.string().uuid().optional(),path:z.string().min(1).max(4096).optional()}),
+  p('addon_manage','Addons','注册本地 Addon 目录、.mcpack 或 .mcaddon，按项目启用或禁用。仅启用 min_engine_version 不高于项目版本的 Addon。可渲染自定义 cube 材质；复杂几何/脚本明确标记限制。',{action:z.enum(['list','import','enable','disable','remove']),id:z.string().uuid().optional(),path:z.string().min(1).max(4096).optional()}),
   p('reference_image','参考图','给项目附加本地 PNG/JPEG/WebP 参考图；read 将图像作为 MCP image 内容返回供 LLM 比较。支持列表和移除。',{action:z.enum(['list','add','read','remove']),id:z.string().uuid().optional(),path:z.string().min(1).max(4096).optional(),name:z.string().max(100).optional()}),
   p('project_context','协作','一次读取项目摘要、用户标记、项目资产、全局资产、启用的 Addons 与参考图链接，供 LLM 接续工作。',{},true)
 ];

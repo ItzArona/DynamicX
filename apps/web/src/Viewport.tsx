@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { IsometricPreview } from './IsometricPreview';
+import { useReducedMotion } from './components/motion';
 import type { Block, BlockDefinition, Preview, Vec3 } from './types';
 import { blockKey } from './types';
 
@@ -36,6 +37,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({pre
   const host = useRef<HTMLDivElement>(null), runtime = useRef<Runtime | null>(null), previousProject = useRef<string | null>(null), previousEmpty = useRef(true);
   const callbacks = useRef({onSelect,onStats});callbacks.current={onSelect,onStats};
   const [error,setError]=useState('');
+  const reducedMotion=useReducedMotion();
   const fallback=useRef<ViewportHandle>(null);
   useImperativeHandle(ref,()=>({fit:()=>{if(runtime.current)runtime.current.fit();else fallback.current?.fit();},view:(mode)=>{const r=runtime.current;if(!r){fallback.current?.view(mode);return;}const center=r.bounds.isEmpty()?new THREE.Vector3():r.bounds.getCenter(new THREE.Vector3());const distance=Math.max(15,r.bounds.getSize(new THREE.Vector3()).length());const delta=mode==='top'?new THREE.Vector3(0,distance,.001):mode==='front'?new THREE.Vector3(0,distance*.12,distance):new THREE.Vector3(distance*.65,distance*.5,distance*.7);r.camera.position.copy(center).add(delta);r.controls.target.copy(center);r.controls.update();r.render();}}),[]);
   useEffect(()=>{
@@ -45,7 +47,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({pre
     renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.setClearColor('#dbe6ec');container.appendChild(renderer.domElement);
     renderer.domElement.tabIndex=0;renderer.domElement.setAttribute('aria-label','建筑三维预览。拖动旋转，滚轮缩放，右键拖动平移，点击方块检查。');
     const scene=new THREE.Scene();const camera=new THREE.PerspectiveCamera(42,1,.1,100000);camera.position.set(30,26,36);
-    const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.dampingFactor=.1;controls.maxPolarAngle=Math.PI*.97;controls.minDistance=.5;controls.target.set(0,3,0);
+    const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=!window.matchMedia('(prefers-reduced-motion: reduce)').matches;controls.dampingFactor=.1;controls.maxPolarAngle=Math.PI*.97;controls.minDistance=.5;controls.target.set(0,3,0);
     scene.add(new THREE.HemisphereLight('#ffffff','#7890a2',2.3));const light=new THREE.DirectionalLight('#fff7e9',2.4);light.position.set(-35,60,30);scene.add(light);
     const grid=new THREE.GridHelper(80,80,'#879eac','#bbcbd4');grid.position.y=-.52;grid.visible=false;scene.add(grid);
     const world=new THREE.Group();scene.add(world);const selection=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1.025,1.025,1.025)),new THREE.LineBasicMaterial({color:'#174bba',depthTest:false}));selection.renderOrder=10;selection.visible=false;scene.add(selection);
@@ -62,6 +64,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport({pre
     const lost=(event:Event)=>{event.preventDefault();setError('WebGL 上下文已丢失，请刷新页面以重新加载预览。');};renderer.domElement.addEventListener('webglcontextlost',lost);
     return()=>{runtime.current=null;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();r.disposeWorld();grid.geometry.dispose();(grid.material as THREE.Material).dispose();selection.geometry.dispose();(selection.material as THREE.Material).dispose();renderer.dispose();container.replaceChildren();};
   },[]);
+  useEffect(()=>{if(runtime.current)runtime.current.controls.enableDamping=!reducedMotion;},[reducedMotion]);
   useEffect(()=>{
     const r=runtime.current;if(!r)return;let cancelled=false;r.disposeWorld();r.bounds.makeEmpty();
     const missing=new Set(preview?.missing||[]);const textureCache=new Map<string,Promise<THREE.Texture>>(),loadedTextures=new Set<THREE.Texture>();

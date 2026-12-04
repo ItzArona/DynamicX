@@ -3,6 +3,7 @@ import { readFile,stat } from 'node:fs/promises';
 import { join,resolve,sep,extname } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import type { Service } from './service.js';
+import { LATEST_VERSION } from './types.js';
 
 function json(res:ServerResponse,status:number,value:unknown){const body=JSON.stringify(value);res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(body);}
 async function body(req:IncomingMessage):Promise<any>{
@@ -42,8 +43,8 @@ export function createHttp(service:Service){
       if(path.startsWith('/api/reference-image/')){const r=await service.collaboration.reference(path.slice('/api/reference-image/'.length));res.writeHead(200,{'Content-Type':r.meta.mime,'Cache-Control':'private, max-age=3600'});res.end(r.bytes);return;}
       if(path.startsWith('/api/addon-textures/')){const pieces=path.slice('/api/addon-textures/'.length).split('/'),id=pieces.shift()!;const bytes=await service.addons.texture(id,pieces.join('/'));res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'private, max-age=3600'});res.end(bytes);return;}
       if(path.startsWith('/api/projects/')){json(res,200,await service.store.get(path.slice('/api/projects/'.length)));return;}
-      if(path==='/api/resources/blocks'){const offset=Math.max(0,Number(url.searchParams.get('offset')||0)),limit=Math.min(200,Math.max(1,Number(url.searchParams.get('limit')||120)));json(res,200,await service.searchResources(url.searchParams.get('version')||'1.26.0.2',url.searchParams.get('q')||'',offset,limit,url.searchParams.get('projectId')||undefined));return;}
-      if(path==='/api/resources/block'){const projectId=url.searchParams.get('projectId'),name=url.searchParams.get('name')||'',states=JSON.parse(url.searchParams.get('states')||'{}');json(res,200,projectId?await service.definition(await service.store.get(projectId),name,states):await service.resources.definition(url.searchParams.get('version')||'1.26.0.2',name,states));return;}
+      if(path==='/api/resources/blocks'){const offset=Math.max(0,Number(url.searchParams.get('offset')||0)),limit=Math.min(200,Math.max(1,Number(url.searchParams.get('limit')||120)));json(res,200,await service.searchResources(url.searchParams.get('version')||LATEST_VERSION,url.searchParams.get('q')||'',offset,limit,url.searchParams.get('projectId')||undefined));return;}
+      if(path==='/api/resources/block'){const projectId=url.searchParams.get('projectId'),name=url.searchParams.get('name')||'',states=JSON.parse(url.searchParams.get('states')||'{}');json(res,200,projectId?await service.definition(await service.store.get(projectId),name,states):await service.resources.definition(url.searchParams.get('version')||LATEST_VERSION,name,states));return;}
       if(path.startsWith('/api/preview/')){json(res,200,await service.preview(await service.store.get(path.slice('/api/preview/'.length))));return;}
       if(path.startsWith('/api/textures/')){const parts=path.slice('/api/textures/'.length).split('/'),version=parts.shift()!;const bytes=await service.resources.texture(version,parts.join('/'));res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'public, max-age=3600'});res.end(bytes);return;}
       if(path.startsWith('/api/download/')){const file=await service.download(path.slice('/api/download/'.length));res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':`attachment; filename="building.${file.filename.endsWith('.mcworld')?'mcworld':'mcstructure'}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`});res.end(file.bytes);return;}

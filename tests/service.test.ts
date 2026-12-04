@@ -68,5 +68,8 @@ test('official texture bytes match the supplied resource, missing version stays 
   const texture=await r.texture('1.26.0.2','textures/blocks/stone');const original=await readFile('MinecraftBE-Resources/resource_packs/vanilla_1.21.90/textures/blocks/stone.png');assert.deepEqual(texture,original);
   await assert.rejects(r.texture('1.26.0.2','../../package.json'));
   const absent=await r.definition('1.26.0.2','minecraft:nonexistent_block');assert(absent.warning);assert.deepEqual(absent.faces,{});
+  // Official blocks.json still spells some renderer keys in camelCase (e.g. seaLantern).
+  const lantern=await r.definition('1.26.0.2','minecraft:sea_lantern');assert.equal(lantern.available,true);assert.equal(Object.keys(lantern.faces).length,6);
+  const matches=await r.search('1.26.0.2','sea_lantern');assert(matches.blocks.some(b=>b.name==='minecraft:sea_lantern'));
  }finally{await f.close();}
 });

@@ -14,8 +14,14 @@ test('real MCP stdio handshake lists 55 tools and edits a persistent project',{t
   let logs='';transport.stderr?.on('data',b=>logs+=b.toString());
   try{
     await client.connect(transport);const list=await client.listTools();assert.equal(list.tools.length,55);assert(list.tools.every(t=>t.inputSchema.type==='object'));
-    const created=await client.callTool({name:'project_create',arguments:{name:'MCP真实测试',version:'1.26.0.2'}});assert(!created.isError,JSON.stringify(created));
+    const createTool=list.tools.find(t=>t.name==='project_create')!;
+    assert(!createTool.inputSchema.required?.includes('version'));assert.match(createTool.description!,/最新支持版本/);
+    assert.match(client.getInstructions()!,/除非用户明确指定其他版本/);
+    const created=await client.callTool({name:'project_create',arguments:{name:'MCP真实测试'}});assert(!created.isError,JSON.stringify(created));
     const createdData=created.structuredContent as any,projectId=createdData.result.projectId;assert(projectId);
+    assert.equal(createdData.result.version,'1.26.0.2');assert.equal(createdData.result.versionInfo.recommended,true);
+    const old=await client.callTool({name:'project_create',arguments:{name:'MCP指定旧版',version:'1.20.12.01'}});assert(!old.isError);
+    assert.equal((old.structuredContent as any).result.version,'1.20.12.01');
     const edit=await client.callTool({name:'shape_box',arguments:{projectId,from:[0,0,0],to:[4,4,4],hollow:true,block:{name:'minecraft:stone'}}});assert(!edit.isError,JSON.stringify(edit));
     const stats=await client.callTool({name:'project_stats',arguments:{projectId}});assert.equal((stats.structuredContent as any).result.blockCount,98);
     const denied=await client.callTool({name:'entity_add',arguments:{projectId,entity:{id:'test',identifier:'minecraft:pig',pos:[1,1,1]}}});assert(!denied.isError);assert((denied.structuredContent as any).entityWarning);
