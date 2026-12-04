@@ -1,0 +1,162 @@
+name: Build binaries
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: ${{ matrix.artifact }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux
+            arch: x64
+            artifact: dynamicx-linux-x64
+          - runner: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+            artifact: dynamicx-linux-arm64
+          - runner: windows-2022
+            platform: win32
+            arch: x64
+            artifact: dynamicx-windows-x64
+          - runner: macos-15
+            platform: darwin
+            arch: arm64
+            artifact: dynamicx-macos-arm64
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify native runtime architecture
+        shell: bash
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          if (process.env.GITHUB_REF_TYPE === 'tag') {
+            const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
+            assert.equal(process.env.GITHUB_REF_NAME, `v${version}`, 'Release tag must match package version');
+          }
+          assert.equal(process.platform, process.env.EXPECTED_PLATFORM);
+          assert.equal(process.arch, process.env.EXPECTED_ARCH);
+          assert.equal(Number(process.versions.node.split('.')[0]), 24);
+          console.log(`Native runtime: ${process.platform}/${process.arch} ${process.version}`);
+          JS
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Build standalone executable
+        run: npm run build:binary
+      - name: Smoke test standalone executable
+        run: npm run test:binary
+      - name: Verify output checksums and metadata
+        shell: bash
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          const executable = process.platform === 'win32' ? 'dynamicx.exe' : 'dynamicx';
+          const bytes = readFileSync(`dist/${executable}`);
+          const checksum = createHash('sha256').update(bytes).digest('hex');
+          const info = JSON.parse(readFileSync('dist/build-info.json', 'utf8'));
+          assert.equal(readFileSync(`dist/${executable}.sha256`, 'utf8').trim(), `${checksum}  ${executable}`);
+          assert.equal(info.sha256, checksum);
+          assert.equal(info.platform, process.env.EXPECTED_PLATFORM);
+          assert.equal(info.arch, process.env.EXPECTED_ARCH);
+          assert.equal(info.bytes, bytes.length);
+          assert.equal(info.engine, 'Rust WebAssembly');
+          JS
+      - name: Package Linux or macOS executable
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p target/release-assets
+          tar -czf "target/release-assets/${{ matrix.artifact }}.tar.gz" -C dist dynamicx dynamicx.sha256 build-info.json
+      - name: Package Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path target/release-assets | Out-Null
+          Compress-Archive -Path dist/dynamicx.exe,dist/dynamicx.exe.sha256,dist/build-info.json -DestinationPath 'target/release-assets/${{ matrix.artifact }}.zip' -Force
+      - name: Checksum release archive
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+          const directory = 'target/release-assets';
+          for (const name of readdirSync(directory)) {
+            if (!/\.(?:zip|tar\.gz)$/.test(name)) continue;
+            const hash = createHash('sha256').update(readFileSync(`${directory}/${name}`)).digest('hex');
+            writeFileSync(`${directory}/${name}.sha256`, `${hash}  ${name}\n`);
+          }
+          JS
+      - name: Upload executable, manifest and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: target/release-assets/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    name: Publish tagged release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dynamicx-*
+          path: release-assets
+          merge-multiple: true
+      - name: Publish verified platform archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          release_files=(release-assets/*)
+          test "${#release_files[@]}" -eq 8
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${release_files[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${release_files[@]}" --verify-tag --generate-notes --title "DynamicX $RELEASE_TAG"
+          fi

@@ -8,6 +8,7 @@ import yauzl from 'yauzl';
 import { randomUUID } from 'node:crypto';
 import { VERSIONS, LATEST_VERSION, blockKey, type BlockDefinition } from './types.js';
 import { tgaToPng } from './png.js';
+import { storePath, restorePath } from './portable-path.js';
 
 interface Registration { version:string; path:string; source:string; importedAt:string; sourceSize?:number; sourceMtime?:number }
 interface Layer { name:string; minimum:string }
@@ -35,8 +36,8 @@ export class Resources {
   async init() {
     await mkdir(this.data,{recursive:true});
     const saved=join(this.data,'resources.json');
-    if(existsSync(saved)) for(const r of JSON.parse(await readFile(saved,'utf8'))) this.registry.set(r.version,r);
-    const defaultRoot=process.env.MCBUILD_RESOURCES || join(this.root,'MinecraftBE-Resources');
+    if(existsSync(saved)) for(const r of JSON.parse(await readFile(saved,'utf8'))) this.registry.set(r.version,{...r,path:restorePath(r.path,this.root,this.data),source:restorePath(r.source,this.root,this.data)});
+    const defaultRoot=process.env.DYNAMICX_RESOURCES || join(this.root,'MinecraftBE-Resources');
     if(!this.registry.has(LATEST_VERSION)&&existsSync(join(defaultRoot,'resource_packs/vanilla/blocks.json'))){
       const apk=join(defaultRoot,`Minecraft_${LATEST_VERSION}.apk`),info=await stat(apk).catch(()=>null);
       this.registry.set(LATEST_VERSION,{version:LATEST_VERSION,path:join(defaultRoot,'resource_packs'),source:info?apk:join(defaultRoot,'resource_packs'),importedAt:new Date().toISOString(),...(info?{sourceSize:info.size,sourceMtime:info.mtimeMs}:{})});
@@ -49,7 +50,7 @@ export class Resources {
     }
     await this.save();
   }
-  private async save(){await writeFile(join(this.data,'resources.json.tmp'),JSON.stringify([...this.registry.values()],null,2));await rename(join(this.data,'resources.json.tmp'),join(this.data,'resources.json'));}
+  private async save(){await writeFile(join(this.data,'resources.json.tmp'),JSON.stringify([...this.registry.values()].map(r=>({...r,path:storePath(r.path,this.root,this.data),source:storePath(r.source,this.root,this.data)})),null,2));await rename(join(this.data,'resources.json.tmp'),join(this.data,'resources.json'));}
   private exists(registration:Registration){return existsSync(join(registration.path,'vanilla/blocks.json'))&&existsSync(join(registration.path,'vanilla/textures/terrain_texture.json'));}
   private async indexSource(registration:Registration){
     const names=(await readdir(registration.path)).filter(name=>/^vanilla(?:_[\d.]+)?$/.test(name)).sort(compare),layers:Layer[]=[];let baseMinimum:string|null=null;
@@ -226,12 +227,9 @@ export class Resources {
     return {project,definitions,missing:[...new Set(missing)]};
   }
   async texture(version:string,path:string){
-    if(path.includes('..')||path.includes('\\')||path.startsWith('/'))throw new Error('官方材质路径非法');
-    let registration:Registration,file:string|undefined;
-    if(/^vanilla(?:_[\d.]+)?\/textures\/.+\.(png|tga)$/i.test(path)){
-      const source=this.registry.get(version);if(!source||!this.exists(source))throw new Error('官方材质来源不存在');registration=source;file=join(source.path,path);
-    }else{const pack=await this.load(version);registration=pack.registration;file=this.locate(pack,path);}
-    if(!file)throw new Error('官方材质文件不存在');
+    if(path.includes('..')||path.includes('\\')||!/^vanilla(?:_[\d.]+)?\/textures\/.+\.(png|tga)$/i.test(path))throw new Error('官方材质路径必须包含来源层与文件扩展名');
+    const registration=this.registry.get(version);if(!registration||!this.exists(registration))throw new Error('官方材质来源不存在');
+    const file=join(registration.path,path);
     const actual=await realpath(file);if(!actual.startsWith(await realpath(registration.path)+sep))throw new Error('资源文件越出已注册目录');
     if(this.images.has(actual))return this.images.get(actual)!;
     const data=await readFile(actual),png=/\.tga$/i.test(actual)?tgaToPng(data):data;

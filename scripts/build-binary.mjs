@@ -1,0 +1,34 @@
+import { build } from 'esbuild';
+import { inject } from 'postject';
+import { readFile, writeFile, copyFile, mkdir, readdir, chmod, stat } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { injectAndroidSea } from './inject-android-sea.mjs';
+
+const root=resolve(fileURLToPath(new URL('../',import.meta.url))),out=join(root,'dist'),work=join(root,'target/sea');
+const run=(command,args,options={})=>{const result=spawnSync(command,args,{cwd:root,stdio:'inherit',...options});if(result.error)throw result.error;if(result.status!==0)throw new Error(`${command} exited ${result.status}`);};
+await mkdir(work,{recursive:true});await mkdir(out,{recursive:true});
+const wasm=join(root,'target/wasm32-unknown-unknown/release/dynamicx_engine.wasm');await stat(wasm);
+const assets={'engine.wasm':wasm};
+async function collect(directory){for(const entry of await readdir(directory,{withFileTypes:true})){const file=join(directory,entry.name);if(entry.isDirectory())await collect(file);else assets['web/'+relative(join(root,'apps/web/dist'),file).split(sep).join('/')]=file;}}
+await collect(join(root,'apps/web/dist'));
+if(!assets['web/index.html'])throw new Error('Build the WebUI before packaging');
+const bundle=join(work,'dynamicx.cjs');
+await build({entryPoints:[join(root,'apps/server/src/index.ts')],outfile:bundle,bundle:true,platform:'node',mainFields:['module','main'],target:'node24',format:'cjs',minify:true,legalComments:'eof',define:{'import.meta.url':'"file:///dynamicx/embedded/index.js"'}});
+const blob=join(work,'dynamicx.blob'),config=join(work,'sea.json');
+await writeFile(config,JSON.stringify({main:bundle,output:blob,disableExperimentalSEAWarning:true,useSnapshot:false,useCodeCache:false,execArgvExtension:'none',assets},null,2));
+run(process.execPath,['--experimental-sea-config',config]);
+const executable=join(out,process.platform==='win32'?'dynamicx.exe':'dynamicx');
+await copyFile(process.execPath,executable);await chmod(executable,0o755);
+if(process.platform==='darwin')run('codesign',['--remove-signature',executable]);
+if(process.platform==='android')await injectAndroidSea(executable,await readFile(blob));
+else await inject(executable,'NODE_SEA_BLOB',await readFile(blob),{sentinelFuse:'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2',...(process.platform==='darwin'?{machoSegmentName:'NODE_SEA'}:{})});
+if(process.platform==='darwin')run('codesign',['--sign','-',executable]);
+run(executable,['--version']);
+const bytes=await readFile(executable),sum=createHash('sha256').update(bytes).digest('hex');
+await writeFile(executable+'.sha256',`${sum}  ${process.platform==='win32'?'dynamicx.exe':'dynamicx'}\n`);
+const manifest={name:'DynamicX',version:JSON.parse(await readFile(join(root,'package.json'),'utf8')).version,platform:process.platform,arch:process.arch,node:process.version,bytes:bytes.length,sha256:sum,engine:'Rust WebAssembly',embeddedAssets:Object.keys(assets).length};
+await writeFile(join(out,'build-info.json'),JSON.stringify(manifest,null,2)+'\n');
+console.log(`Built ${executable} (${(bytes.length/1024/1024).toFixed(1)} MiB); runtime, engine and WebUI embedded.`);

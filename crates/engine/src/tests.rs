@@ -291,3 +291,17 @@ fn structure_entity_origin_and_air_policy() {
         -1
     );
 }
+
+#[test]
+fn shared_byte_protocol_validates_json_and_retains_correlation_ids() {
+    let response: Value =
+        serde_json::from_slice(&run_bytes(br#"{"id":"byte-test","op":"ping"}"#)).unwrap();
+    assert_eq!(response["id"], "byte-test");
+    assert_eq!(response["ok"], true);
+    for input in [b"not json".as_slice(), b"\xff", b"null", b"{\"op\":123}"] {
+        let response: Value = serde_json::from_slice(&run_bytes(input)).unwrap();
+        assert_eq!(response["ok"], false);
+        assert!(response["error"].is_string());
+        assert!(response.get("project").is_none());
+    }
+}

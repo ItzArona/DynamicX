@@ -4,10 +4,10 @@ const {execFileSync}=require('node:child_process');
 const assert=require('node:assert/strict');
 function existing(name){try{return require(name);}catch{const root=execFileSync('npm',['root','-g'],{encoding:'utf8'}).trim();return require(path.join(root,name));}}
 (async()=>{
- const base=process.env.MCBUILD_URL||'http://127.0.0.1:4173';
+ const base=process.env.DYNAMICX_URL||'http://127.0.0.1:4173';
  const session=await(await fetch(base+'/api/session')).json();
- const call=async(name,args)=>{const response=await fetch(base+'/api/tools/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-MCBuild-UI':session.token},body:JSON.stringify(args)});const result=await response.json();if(!response.ok)throw new Error(result.error);return result;};
- const ownedAssets=[];let projectId,second,ref,browser;
+ const call=async(name,args)=>{const response=await fetch(base+'/api/tools/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-DynamicX-UI':session.token},body:JSON.stringify(args)});const result=await response.json();if(!response.ok)throw new Error(result.error);return result;};
+ const ownedAssets=[];let projectId,second,inspectorProject,ref,browser;
  try{
  const serviceStatus=await(await fetch(base+'/api/status')).json();
  assert.equal(serviceStatus.versionPolicy,'latest-unless-explicit');
@@ -38,8 +38,18 @@ function existing(name){try{return require(name);}catch{const root=execFileSync(
  await assert.rejects(()=>call('block_set',{projectId:second,pos:[2,0,0],block:{name:'minecraft:copper_bulb'}}),/copper_bulb|1\.20|版本|不可用/);
  const olderPreview=await(await fetch(base+'/api/preview/'+second)).json();
  assert.equal(olderPreview.project.version,'1.20.12.01');assert.equal(olderPreview.project.blocks.length,2);assert.deepEqual(olderPreview.missing,[]);
+ const tag=(type,value)=>({type,value});
+ inspectorProject=(await call('project_create',{name:'DynamicX 检查器验收'})).project.id;
+ await call('block_batch',{projectId:inspectorProject,blocks:[
+  {pos:[0,0,0],name:'minecraft:stone',states:{}},
+  {pos:[2,0,0],name:'minecraft:standing_sign',states:{},nbt:{id:tag('string','Sign'),x:tag('int',2),y:tag('int',0),z:tag('int',0),CustomName:tag('string','  '),FrontText:tag('compound',{Text:tag('string','\n\n')}),BackText:tag('compound',{}),EmptyItems:tag('list',[])}},
+  {pos:[4,0,0],name:'minecraft:command_block',states:{conditional_bit:false,facing_direction:0},nbt:{id:tag('string','CommandBlock'),SuccessCount:tag('int',0),auto:tag('byte',0),CustomName:tag('string','')}},
+  {pos:[6,0,0],name:'minecraft:standing_sign',states:{ground_sign_direction:0}}
+ ]});
+ await call('nbt_sign',{projectId:inspectorProject,pos:[6,0,0],text:['DynamicX','验收入口','','']});
+ for(const [x,text] of [[0,'检查器：空字段'],[2,'检查器：空容器'],[4,'检查器：零与关闭'],[6,'检查器：告示牌']])await call('annotation',{projectId:inspectorProject,action:'add',kind:'block',from:[x,0,0],text});
  const amv=existing('amv-playwright');browser=await amv.launch(null,{headless:true,singleProcess:true});
- const dir=path.resolve('.mcbuild/qa');fs.mkdirSync(dir,{recursive:true});
+ const dir=path.resolve('.dynamicx/qa');fs.mkdirSync(dir,{recursive:true});
  const errors=[],requests=[];let markerId;
  const awaitVersion=async(page,version)=>page.waitForFunction(v=>document.querySelector('[data-testid="project-version"]')?.getAttribute('data-version')===v,version);
  const chooseOption=async(page,label,value)=>{await page.getByRole('combobox',{name:label,exact:true}).click();await page.getByRole('option',{name:value,exact:true}).click();};
@@ -52,6 +62,7 @@ function existing(name){try{return require(name);}catch{const root=execFileSync(
   assert(!(await page.locator('body').innerText()).includes('落成方块'));
   assert.equal(await page.locator('.review-sidebar').count(),1);
   assert.equal(await page.locator('select').count(),0);
+  assert((await page.title()).startsWith('DynamicX'));assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'),'/favicon.svg');assert(await page.locator('.brand-icon img').evaluate(image=>image.complete&&image.naturalWidth>0));assert.equal(await page.locator('.brand-icon img').getAttribute('src'),'/dynamicx.svg');
   await awaitVersion(page,recommendedVersion);
   const versionBox=page.getByRole('status',{name:'Bedrock 项目版本',exact:true});assert(await versionBox.isVisible());
   assert((await versionBox.innerText()).includes('最新推荐'));
@@ -74,7 +85,7 @@ function existing(name){try{return require(name);}catch{const root=execFileSync(
   await page.getByLabel('给 LLM 的修改意见',{exact:true}).fill('验收：此处保留朝向与材质');await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/tools/annotation')&&r.request().method()==='POST'&&r.status()===200),page.getByRole('button',{name:'保存标记',exact:true}).click()]);
   await page.locator('.marker-list').getByText('验收：此处保留朝向与材质',{exact:true}).first().waitFor();
   const markers=await(await fetch(base+'/api/annotations/'+projectId)).json();markerId=markers.markers.find(m=>m.text==='验收：此处保留朝向与材质').id;assert(markerId);
-  assert(await page.getByText('NBT 数据 · 只读',{exact:true}).isVisible());
+  assert(await page.locator('.coordinate-readout').isVisible());
   await page.getByRole('button',{name:'区域选区',exact:true}).click();await page.getByLabel('起点坐标 x, y, z',{exact:true}).fill('-3, 1, -9');await page.getByLabel('终点坐标 x, y, z',{exact:true}).fill('3, 10, -8');await page.getByLabel('给 LLM 的修改意见',{exact:true}).fill('验收：提高这面窗户');await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/tools/annotation')&&r.request().method()==='POST'&&r.status()===200),page.getByRole('button',{name:'保存标记',exact:true}).click()]);await page.locator('.marker-list').getByText('验收：提高这面窗户',{exact:true}).first().waitFor();
   await page.getByRole('button',{name:/^项目资产库/}).click();await settle(page);assert(await page.getByText('石木模块',{exact:true}).first().isVisible());
   await page.getByRole('button',{name:/^全局资产库/}).click();await settle(page);assert(await page.getByText('公共立面模块',{exact:true}).first().isVisible());
@@ -93,6 +104,15 @@ function existing(name){try{return require(name);}catch{const root=execFileSync(
   assert.equal(await page.locator('.texture-warning').count(),0);
   assert(requests.some(request=>request.url.includes('/api/textures/'+oldResources.resourceVersion+'/vanilla/')&&request.status===200),'Older project must load official texture bytes from the resolved source layer');
   await page.screenshot({path:path.join(dir,'desktop-shared-resources.png'),fullPage:true});
+  await projectSelector.click();await page.locator('.select-option[data-value="'+inspectorProject+'"]').click();
+  await page.waitForFunction(id=>new URL(location.href).searchParams.get('project')===id,inspectorProject);
+  const inspectMarker=async(text,x)=>{await page.locator('.marker-list .marker-content').filter({hasText:text}).click();await page.waitForFunction(expected=>document.querySelector('.coordinate-readout>span')?.textContent==='X'+expected,x);};
+  await inspectMarker('检查器：空字段',0);assert.equal(await page.locator('[data-testid="block-states"]').count(),0);assert.equal(await page.locator('[data-testid="block-nbt"]').count(),0);assert(await page.locator('.coordinate-readout').isVisible());
+  await inspectMarker('检查器：空容器',2);assert.equal(await page.locator('[data-testid="block-states"]').count(),0);assert.equal(await page.locator('[data-testid="block-nbt"]').count(),0);assert(!(await page.locator('body').innerText()).includes('此方块没有附加 NBT'));
+  await inspectMarker('检查器：零与关闭',4);assert(await page.locator('[data-testid="block-states"]').isVisible());assert(await page.locator('[data-testid="block-nbt"]').isVisible());
+  const zeroStates=JSON.parse(await page.locator('[data-testid="block-states"] pre').innerText()),zeroNbt=JSON.parse(await page.locator('[data-testid="block-nbt"] pre').innerText());assert.equal(zeroStates.conditional_bit,false);assert.equal(zeroStates.facing_direction,0);assert.equal(zeroNbt.SuccessCount.value,0);assert.equal(zeroNbt.auto.value,0);assert.equal(zeroNbt.CustomName.value,'');
+  await inspectMarker('检查器：告示牌',6);assert(await page.locator('[data-testid="block-nbt"]').isVisible());assert((await page.locator('[data-testid="block-nbt"] pre').innerText()).includes('验收入口'));
+  const unchanged=await(await fetch(base+'/api/projects/'+inspectorProject)).json();assert.equal(unchanged.blocks.find(block=>block.pos[0]===2).nbt.CustomName.value,'  ');assert.equal(unchanged.blocks.find(block=>block.pos[0]===4).nbt.SuccessCount.value,0);
   await projectSelector.click();await page.locator('.select-option[data-value="'+projectId+'"]').click();
   await page.waitForFunction(id=>new URL(location.href).searchParams.get('project')===id,projectId);await awaitVersion(page,recommendedVersion);await page.waitForTimeout(500);
   await page.screenshot({path:path.join(dir,'desktop-review.png'),fullPage:true});
@@ -107,14 +127,15 @@ function existing(name){try{return require(name);}catch{const root=execFileSync(
   assert.equal(await page.locator('.sidebar-shell').evaluate(el=>getComputedStyle(el).transitionDuration),'0s');assert.equal(await page.locator('.section-expander').first().evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
   await page.getByRole('combobox',{name:'当前项目',exact:true}).click();assert.equal(await page.getByRole('listbox').evaluate(el=>getComputedStyle(el).animationName),'none');assert.equal(await page.getByRole('listbox').evaluate(el=>getComputedStyle(el).transitionDuration),'0s');await page.keyboard.press('Escape');await page.getByRole('button',{name:'关闭项目侧栏',exact:true}).click();
   assert(requests.length>0);assert(requests.every(r=>r.status===200));assert.deepEqual(errors,[]);
-  fs.writeFileSync(path.join(dir,'browser-report.json'),JSON.stringify({passed:true,projectId,recommendedVersion,keyboardChecks:true,reducedMotionChecks:true,errors,textureRequests:requests.length,oldProjectResourceMode:oldResources.resourceMode,oldProjectResourceVersion:oldResources.resourceVersion,versionBlockChecks:true,screenshots:['desktop.png','desktop-shared-resources.png','desktop-review.png','desktop-clean.png','mobile.png','mobile-sidebar.png'],renderer:await page.locator('.fallback-caption').textContent().catch(()=> 'webgl')},null,2));
-  console.log(JSON.stringify({passed:true,projectId,recommendedVersion,keyboardChecks:true,reducedMotionChecks:true,errors,textureRequests:requests.length,screenshots:dir},null,2));
+  fs.writeFileSync(path.join(dir,'browser-report.json'),JSON.stringify({passed:true,projectId,recommendedVersion,keyboardChecks:true,reducedMotionChecks:true,inspectorChecks:true,brandChecks:true,errors,textureRequests:requests.length,oldProjectResourceMode:oldResources.resourceMode,oldProjectResourceVersion:oldResources.resourceVersion,versionBlockChecks:true,screenshots:['desktop.png','desktop-shared-resources.png','desktop-review.png','desktop-clean.png','mobile.png','mobile-sidebar.png'],renderer:await page.locator('.fallback-caption').textContent().catch(()=> 'webgl')},null,2));
+  console.log(JSON.stringify({passed:true,projectId,recommendedVersion,keyboardChecks:true,reducedMotionChecks:true,inspectorChecks:true,brandChecks:true,errors,textureRequests:requests.length,screenshots:dir},null,2));
  }finally{
   const cleanupErrors=[];
   const clean=async(label,action)=>{try{await action();}catch(error){cleanupErrors.push(label+': '+error.message);}};
   if(browser)await clean('browser',()=>browser.close());
   for(const asset of ownedAssets)await clean('asset '+asset.id,()=>call('asset_library',{action:'remove',projectId,id:asset.id,scope:asset.scope}));
   if(projectId&&ref)await clean('reference '+ref.id,()=>call('reference_image',{action:'remove',projectId,id:ref.id}));
+  if(inspectorProject)await clean('project '+inspectorProject,()=>call('project_delete',{projectId:inspectorProject,confirm:true}));
   if(second)await clean('project '+second,()=>call('project_delete',{projectId:second,confirm:true}));
   if(projectId)await clean('project '+projectId,()=>call('project_delete',{projectId,confirm:true}));
   if(cleanupErrors.length){console.error('Browser smoke cleanup failed:\n'+cleanupErrors.join('\n'));process.exitCode=1;}

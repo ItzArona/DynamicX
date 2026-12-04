@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unzipSync } from 'fflate';
 import { Service } from '../apps/server/src/service.js';
+import { testRoot, useNativeTestEngine } from './support/environment.js';
 
 // Independent, read-only LE-NBT decoder. It does not import either production codec.
 class NbtReader {
@@ -58,8 +59,8 @@ function subchunkPalette(value:Buffer){
 }
 
 test('shared preview source does not change target .mcstructure/.mcworld versions',{timeout:120000},async()=>{
-  process.env.MCBUILD_ENGINE=join(process.cwd(),'target/debug/mcbuild-engine');
-  const data=await mkdtemp(join(tmpdir(),'mcbuild-export-versions-')),service=new Service(process.cwd(),data,19486);await service.init();
+  useNativeTestEngine();
+  const data=await mkdtemp(join(tmpdir(),'dynamicx-export-versions-')),service=new Service(testRoot,data,19486);await service.init();
   try{
     for(const target of [
       {version:'1.20.12.01',mode:'shared',palette:18090528,network:594,release:[1,20,12,1,0],chunk:40},
@@ -75,11 +76,11 @@ test('shared preview source does not change target .mcstructure/.mcworld version
       const world=(await service.call('export_world',{projectId})).result,archive=unzipSync(await readFile(world.path));
       const level=Buffer.from(archive['level.dat']);assert.equal(level.readUInt32LE(0),10);assert.equal(level.readUInt32LE(4),level.length-8);
       const metadata=decode(level.subarray(8));assert.equal(metadata.NetworkVersion,target.network);assert.equal(metadata.StorageVersion,10);assert.deepEqual(metadata.MinimumCompatibleClientVersion,target.release);assert.deepEqual(metadata.lastOpenedWithVersion,target.release);
-      const embedded=decode(archive['mcbuild/structure.mcstructure']);assert(embedded.structure.palette.default.block_palette.every((b:any)=>b.version===target.palette));
+      const embedded=decode(archive['dynamicx/structure.mcstructure']);assert(embedded.structure.palette.default.block_palette.every((b:any)=>b.version===target.palette));
       const records=walEntries(Buffer.from(archive['db/000002.log'])),chunkVersions=records.filter(e=>e.key.length===9&&e.key[8]===0x2c),sections=records.filter(e=>e.key.length===10&&e.key[8]===0x2f);
       assert.equal(chunkVersions.length,1);assert.equal(chunkVersions[0].value[0],target.chunk);assert.equal(sections.length,24);
       const palettes=sections.flatMap(e=>subchunkPalette(e.value));assert(palettes.some(b=>b.name==='minecraft:cherry_planks'));assert(palettes.every(b=>b.version===target.palette));
-      assert.equal(JSON.parse(Buffer.from(archive['mcbuild/project.json']).toString()).version,target.version);assert.equal((await service.store.get(projectId)).version,target.version);
+      assert.equal(JSON.parse(Buffer.from(archive['dynamicx/project.json']).toString()).version,target.version);assert.equal((await service.store.get(projectId)).version,target.version);
       assert(!Object.keys(archive).some(name=>name.startsWith('resource_packs/')),'official preview textures are not copied into world exports');
     }
     assert.deepEqual(JSON.parse(await readFile(join(data,'resources.json'),'utf8')).map((r:any)=>r.version),['1.26.0.2']);

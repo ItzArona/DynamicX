@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { unzipSync } from 'fflate';
+import { createSyntheticTestRoot } from '../tests/support/synthetic-resources.mjs';
+
+// Only the executable is copied. The child has no application node_modules,
+// source tree, native engine, or extracted WebUI alongside it. The generated
+// resource tree is explicitly test data, never shipped as Minecraft artwork.
+const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const filename=process.platform==='win32'?'dynamicx.exe':'dynamicx';
+const sandbox=await realpath(await mkdtemp(join(tmpdir(),'dynamicx-binary-')));
+const before=join(sandbox,'portable before'),after=join(sandbox,'portable after'),cwd=join(sandbox,'unrelated-cwd');
+const env=Object.fromEntries(Object.entries(process.env).filter(([key,value])=>value!==undefined&&!key.startsWith('DYNAMICX_')&&key!=='NODE_OPTIONS'));
+let connection,logs='';
+
+function information(directory,args){
+  const result=spawnSync(join(directory,filename),args,{cwd,env,encoding:'utf8',timeout:20000,maxBuffer:1024*1024});
+  assert.ifError(result.error);assert.equal(result.status,0,result.stderr);
+  return result.stdout.trim();
+}
+async function freePort(){
+  const server=createServer();await new Promise((ok,bad)=>{server.once('error',bad);server.listen(0,'127.0.0.1',ok);});
+  const port=server.address().port;await new Promise(ok=>server.close(ok));return port;
+}
+async function start(directory,port){
+  const client=new Client({name:'dynamicx-binary-smoke',version:'1.0'});
+  const transport=new StdioClientTransport({command:join(directory,filename),args:['--stdio','--port',String(port)],cwd,env,stderr:'pipe'});
+  transport.stderr?.on('data',chunk=>{logs=(logs+chunk.toString()).slice(-16000);});
+  connection={client,transport};
+  await client.connect(transport);
+  return {client,base:`http://127.0.0.1:${port}`};
+}
+async function stop(){if(connection){const previous=connection;connection=undefined;await previous.client.close();await previous.transport.close();}}
+async function tool(client,name,args){
+  const response=await client.callTool({name,arguments:args});
+  assert(!response.isError,`${name}: ${JSON.stringify(response)}`);
+  assert(response.structuredContent,`${name} must provide structured output`);
+  return response.structuredContent.result;
+}
+async function get(base,path){const response=await fetch(base+path,{signal:AbortSignal.timeout(15000)});assert.equal(response.status,200,path);return response;}
+async function files(directory){
+  const output=[];
+  for(const entry of await readdir(directory,{withFileTypes:true})){const path=join(directory,entry.name);if(entry.isDirectory())output.push(...await files(path));else output.push(path);}
+  return output;
+}
+
+try{
+  await mkdir(before);await mkdir(cwd);
+  await copyFile(join(root,'dist',filename),join(before,filename));await chmod(join(before,filename),0o755);
+  const version=JSON.parse(await readFile(join(root,'package.json'),'utf8')).version;
+  assert.equal(information(before,['--version']),`DynamicX ${version}`);
+  assert.match(information(before,['--help']),/--stdio/);
+  const paths=JSON.parse(information(before,['--print-paths']));
+  assert.equal(paths.root,before);assert.equal(paths.data,join(before,'.dynamicx'));assert.equal(paths.embedded,true);
+  const config=JSON.parse(information(before,['--print-config']));
+  assert.equal(config.mcpServers.dynamicx.command,join(before,filename));assert.deepEqual(config.mcpServers.dynamicx.args,['--stdio']);
+  const custom=JSON.parse(information(before,['--print-config','--port','54321','--data-dir','my-data','--resources','my-resources'])).mcpServers.dynamicx;
+  assert.deepEqual(custom.args,['--stdio','--port','54321','--data-dir',join(before,'my-data'),'--resources',join(before,'my-resources')]);
+  assert.deepEqual(await readdir(before),[filename],'Information commands must not create data');
+  await createSyntheticTestRoot(before);
+
+  const port=await freePort();let {client,base}=await start(before,port);
+  const status=await(await get(base,'/api/status')).json();
+  assert.equal(status.name,'dynamicx');assert.equal(status.version,version);assert.equal(status.embedded,true);assert.equal(status.data,join(before,'.dynamicx'));
+  assert.equal((await client.listTools()).tools.length,55);
+  assert((await client.readResource({uri:'dynamicx://guide'})).contents.length>0);
+  const html=await(await get(base,'/')).text();assert.match(html,/<title>DynamicX/);
+  for(const path of ['/favicon.svg','/dynamicx.svg',...Array.from(html.matchAll(/(?:src|href)="(\/assets\/[^\"]+)"/g),match=>match[1])])assert((await(await get(base,path)).arrayBuffer()).byteLength>0);
+  assert.equal((await fetch(base+'/assets/missing.js')).status,404);
+
+  const created=await tool(client,'project_create',{name:'Portable 验收'}),projectId=created.projectId;
+  assert.equal(created.version,'1.26.0.2');
+  await tool(client,'shape_box',{projectId,from:[0,0,0],to:[3,3,3],hollow:true,block:{name:'minecraft:stone'}});
+  await tool(client,'block_set',{projectId,pos:[5,0,0],block:{name:'minecraft:chest',states:{facing_direction:2}}});
+  await tool(client,'nbt_container',{projectId,pos:[5,0,0],items:[{slot:0,name:'minecraft:diamond',count:4}]});
+  assert.equal((await tool(client,'project_stats',{projectId})).blockCount,57);
+  const structure=await tool(client,'export_structure',{projectId});
+  assert.equal((await readFile(structure.path))[0],10);assert.equal((await(await get(base,structure.downloadUrl)).arrayBuffer()).byteLength,structure.bytes);
+  const world=await tool(client,'export_world',{projectId}),archive=unzipSync(await readFile(world.path));
+  assert(archive['db/CURRENT']);assert(archive['db/000002.log']);assert(archive['level.dat']);assert(archive['dynamicx/project.json']);
+  assert.equal((await tool(client,'project_validate',{projectId})).valid,true);
+  const asset=(await tool(client,'asset_library',{action:'save',scope:'global',projectId,name:'Portable module',from:[0,0,0],to:[0,3,3]})).asset;
+  const reference=(await tool(client,'reference_image',{action:'add',projectId,name:'Synthetic test reference',path:join(before,'MinecraftBE-Resources/resource_packs/vanilla/textures/blocks/stone.png')})).reference;
+  const old=await tool(client,'project_create',{name:'Portable 1.20',version:'1.20.12.01'});
+  await tool(client,'block_set',{projectId:old.projectId,pos:[0,0,0],block:{name:'minecraft:cherry_planks'}});
+  assert.equal(old.versionInfo.resourceMode,'shared');
+  const registry=await readFile(join(before,'.dynamicx/resources.json'),'utf8');
+  assert(!registry.includes(before));assert.equal(JSON.parse(registry).length,1);
+  await stop();
+
+  await rename(before,after);
+  ({client,base}=await start(after,port));
+  const moved=await(await get(base,'/api/status')).json();assert.equal(moved.data,join(after,'.dynamicx'));
+  assert.equal((await tool(client,'project_stats',{projectId})).blockCount,57);
+  const project=await(await get(base,'/api/projects/'+projectId)).json();assert(project.blocks.find(block=>block.name==='minecraft:chest').nbt.Items);
+  assert((await(await get(base,'/api/assets?scope=global')).json()).assets.some(value=>value.id===asset.id));
+  assert((await(await get(base,'/api/references/'+projectId)).json()).references.some(value=>value.id===reference.id));
+  const definition=await tool(client,'resource_block',{projectId:old.projectId,name:'minecraft:cherry_planks'});
+  assert.equal(definition.available,true);assert(definition.source.startsWith(after));
+  assert.deepEqual(Buffer.from(await(await get(base,definition.faces.up)).arrayBuffer()),await readFile(join(after,'MinecraftBE-Resources/resource_packs/vanilla_1.20.0/textures/blocks/cherry_planks.png')));
+  await tool(client,'block_set',{projectId,pos:[6,0,0],block:{name:'minecraft:stone'}});
+  assert.equal((await tool(client,'project_stats',{projectId})).blockCount,58);
+  assert.equal((await tool(client,'export_world',{projectId})).chunkCount,1);
+  await stop();
+  assert.deepEqual(await readdir(cwd),[],'Changing CWD must not relocate application data');
+  const written=await files(join(after,'.dynamicx'));
+  assert(written.length>0);assert(!written.some(path=>/\.(wasm|[cm]?js|html|node|exe)$/i.test(path)),'Embedded runtime, engine and UI must not be extracted');
+  console.log(JSON.stringify({passed:true,platform:process.platform,arch:process.arch,version,checks:['single executable','embedded UI and logo','MCP 55 tools','Rust Wasm edits and NBT','structure and LevelDB world export','executable-relative data','whole-directory move','shared version resources','persistent assets and references','no runtime extraction'],resources:'synthetic test fixtures only'},null,2));
+}catch(error){console.error(logs);console.error(error);process.exitCode=1;}
+finally{await stop();await rm(sandbox,{recursive:true,force:true,maxRetries:5,retryDelay:100});}

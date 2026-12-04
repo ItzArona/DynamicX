@@ -172,10 +172,10 @@ export class Addons {
   }
   async exportedFiles(project:Project):Promise<Record<string,Uint8Array>>{
     const output:Record<string,Uint8Array>={},bindings:{resources:{pack_id:string;version:number[]}[];data:{pack_id:string;version:number[]}[]}={resources:[],data:[]};const seen=new Map<string,StoredPack>(),budget={files:0,bytes:0},skipped:{id:string;name:string;reason:string}[]=[];
-    for(const id of enabled(project)){const registration=this.registry.get(id);if(!registration)throw new Error(`项目启用的 Addon 不存在: ${id}`);const status=compatibility(registration,project.version);if(!status.compatible){skipped.push({id,name:registration.name,reason:status.compatibilityWarning!});continue;}for(const pack of registration.packs){const previous=seen.get(pack.uuid.toLowerCase());if(previous){throw new Error(`多个启用 Addon 包含重复 UUID 的包 ${pack.uuid}；请停用其中一个`);}seen.set(pack.uuid.toLowerCase(),pack);const source=join(this.root,id,pack.folder),prefix=(pack.type==='resources'?'resource_packs':'behavior_packs')+'/mcbuild_'+pack.uuid;
+    for(const id of enabled(project)){const registration=this.registry.get(id);if(!registration)throw new Error(`项目启用的 Addon 不存在: ${id}`);const status=compatibility(registration,project.version);if(!status.compatible){skipped.push({id,name:registration.name,reason:status.compatibilityWarning!});continue;}for(const pack of registration.packs){const previous=seen.get(pack.uuid.toLowerCase());if(previous){throw new Error(`多个启用 Addon 包含重复 UUID 的包 ${pack.uuid}；请停用其中一个`);}seen.set(pack.uuid.toLowerCase(),pack);const source=join(this.root,id,pack.folder),prefix=(pack.type==='resources'?'resource_packs':'behavior_packs')+'/dynamicx_'+pack.uuid;
         for(const file of await files(source)){const path=relative(source,file).split(sep).join('/');safePath(path);const info=await stat(file);charge(budget,info.size);output[prefix+'/'+path]=await readFile(file);}bindings[pack.type].push({pack_id:pack.uuid,version:pack.version});
       }}
-    if(skipped.length)output['mcbuild/addon-compatibility.json']=Buffer.from(JSON.stringify({version:project.version,skipped},null,2));
+    if(skipped.length)output['dynamicx/addon-compatibility.json']=Buffer.from(JSON.stringify({version:project.version,skipped},null,2));
     if(bindings.resources.length)output['world_resource_packs.json']=Buffer.from(JSON.stringify(bindings.resources));if(bindings.data.length)output['world_behavior_packs.json']=Buffer.from(JSON.stringify(bindings.data));return output;
   }
 }

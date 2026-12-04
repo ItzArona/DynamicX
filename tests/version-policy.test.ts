@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { Service } from '../apps/server/src/service.js';
 import { LATEST_VERSION } from '../apps/server/src/types.js';
+import { testRoot, resourceDescription, useNativeTestEngine } from './support/environment.js';
 
 async function fixture(withResources=true) {
-  process.env.MCBUILD_ENGINE=join(process.cwd(),'target/debug/mcbuild-engine');
-  const data=await mkdtemp(join(tmpdir(),'mcbuild-version-policy-'));
-  const service=new Service(withResources?process.cwd():join(data,'empty-workspace'),data,19480);
+  useNativeTestEngine();
+  const data=await mkdtemp(join(tmpdir(),'dynamicx-version-policy-'));
+  const service=new Service(withResources?testRoot:join(data,'empty-workspace'),data,19480);
   await service.init();
   return {service,data,async close(){service.close();await rm(data,{recursive:true,force:true});}};
 }
@@ -24,7 +25,7 @@ async function registerDictionary(service:Service,data:string,version:string,mod
   await service.call('resource_import',{version,path:root});
 }
 
-test('project creation keeps target versions while old projects adapt the existing layered official source',async()=>{
+test(`project versions adapt one layered source: ${resourceDescription}`,async()=>{
   const f=await fixture();try{
     const s=f.service,registryBefore=await readFile(join(f.data,'resources.json'),'utf8');
     const latest=await s.call('project_create',{name:'默认版本'});

@@ -27,7 +27,7 @@ test('world ZIP has database, valid level file and no redistributed textures',()
   const p:Project={id:'test',name:'test',version:'1.26.0.2',createdAt:'',updatedAt:'',blocks:[{pos:[1,0,2],name:'minecraft:stone',states:{}}],entities:[],metadata:{}};
   const level=Buffer.concat([Buffer.from([10,0,0,0,4,0,0,0]),Buffer.from([10,0,0,0])]);
   const r=exportWorld(p,level,nbtRoot({format_version:tag('int',1)}),false),zip=unzipSync(r.bytes);
-  assert.equal(r.chunkCount,1);assert.deepEqual(Buffer.from(zip['level.dat']),level);assert(zip['db/CURRENT']);assert(zip['mcbuild/structure.mcstructure']);assert(!Object.keys(zip).some(x=>x.includes('resource_packs')));
+  assert.equal(r.chunkCount,1);assert.deepEqual(Buffer.from(zip['level.dat']),level);assert(zip['db/CURRENT']);assert(zip['dynamicx/structure.mcstructure']);assert(!Object.keys(zip).some(x=>x.includes('resource_packs')));
 });
 test('official TGA conversion preserves exact RGBA pixels',()=>{
   const tga=Buffer.alloc(18+8);tga[2]=2;tga.writeUInt16LE(2,12);tga.writeUInt16LE(1,14);tga[16]=32;tga[17]=32;tga.set([30,20,10,255,60,50,40,128],18);

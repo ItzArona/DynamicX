@@ -8,6 +8,7 @@ import { Resources } from '../apps/server/src/resources.js';
 import { Addons } from '../apps/server/src/addons.js';
 import { LATEST_VERSION, type Project } from '../apps/server/src/types.js';
 import { zipSync } from 'fflate';
+import './support/environment.js'; // Ignore ambient DYNAMICX_RESOURCES for isolated fixtures.
 
 // Deliberately tiny independent test packs; no official APK is copied or relabelled.
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jIjcAAAAASUVORK5CYII=','base64');
@@ -19,7 +20,7 @@ async function official(root:string,label:string,blocks:Record<string,unknown>){
  await writeFile(join(base,'textures/terrain_texture.json'),json({texture_data:{stone:{textures:'textures/blocks/stone'},texture_only:{textures:'textures/blocks/stone'}}}));
  await writeFile(join(base,'textures/blocks/stone.png'),png);return source;
 }
-async function fixture(){const root=await mkdtemp(join(tmpdir(),'mcbuild-version-'));const resources=new Resources(join(root,'workspace'),join(root,'data'));await resources.init();return {root,resources};}
+async function fixture(){const root=await mkdtemp(join(tmpdir(),'dynamicx-version-'));const resources=new Resources(join(root,'workspace'),join(root,'data'));await resources.init();return {root,resources};}
 
 test('official block IDs and search remain isolated to the explicitly imported release',async()=>{
  const f=await fixture();try{
@@ -73,7 +74,9 @@ test('one official source adapts version layers and shares identical image URLs 
   const previous=await f.resources.definition('1.20.12.01','minecraft:stone'),current=await f.resources.definition(LATEST_VERSION,'minecraft:stone');
   assert.equal(previous.version,'1.20.12.01');assert.equal(previous.resourceVersion,LATEST_VERSION);assert.equal(previous.faces.up,current.faces.up);
   assert.equal(previous.faces.up,`/api/textures/${LATEST_VERSION}/vanilla/textures/blocks/stone.png`);
-  const a=await f.resources.texture('1.20.12.01','textures/blocks/stone'),b=await f.resources.texture(LATEST_VERSION,'vanilla/textures/blocks/stone.png');assert.strictEqual(a,b);assert.deepEqual(a,png);
+  const image=async(url:string)=>{const [version,...path]=url.slice('/api/textures/'.length).split('/');return f.resources.texture(version,path.join('/'));};
+  const a=await image(previous.faces.up!),b=await image(current.faces.up!);assert.strictEqual(a,b);assert.deepEqual(a,png);
+  await assert.rejects(f.resources.texture('1.20.12.01','textures/blocks/stone'),/来源层/);
   await assert.rejects(f.resources.texture(LATEST_VERSION,'vanilla/manifest.json'));
   await assert.rejects(f.resources.texture(LATEST_VERSION,'vanilla/textures/../../package.json'));
   // Refreshing the single source must invalidate every target projection and its image cache.
@@ -82,7 +85,7 @@ test('one official source adapts version layers and shares identical image URLs 
   await f.resources.import(LATEST_VERSION,source);
   assert.equal((await f.resources.availability('1.20.12.01','minecraft:old_patch')).available,false);
   assert.equal((await f.resources.availability('1.20.12.01','minecraft:changed_patch')).available,true);
-  assert.deepEqual(await f.resources.texture('1.20.12.01','textures/blocks/stone'),refreshedPng);
+  assert.deepEqual(await image((await f.resources.definition('1.20.12.01','minecraft:stone')).faces.up!),refreshedPng);
   await rm(source,{recursive:true});assert.equal(f.resources.versions().find(v=>v.version==='1.20.12.01')!.available,false);
   assert.equal((await f.resources.definition('1.20.12.01','minecraft:stone')).available,null);
  }finally{await rm(f.root,{recursive:true,force:true});}
@@ -142,7 +145,7 @@ async function addon(root:string,label:string,min:number[]|undefined,resource=fa
 }
 
 test('Addon minimum engine versions reject enabling and preserve explicit reasons for historical projects',async()=>{
- const root=await mkdtemp(join(tmpdir(),'mcbuild-addon-version-'));try{
+ const root=await mkdtemp(join(tmpdir(),'dynamicx-addon-version-'));try{
   const manager=new Addons(join(root,'data'));await manager.init();const source=await addon(root,'modern',[1,26,0]),info=await manager.import(source.source),p=project(LATEST_VERSION);
   assert.deepEqual(info.packs[0].minEngineVersion,[1,26,0]);await manager.setEnabled(p,info.id,true);assert.equal((await manager.availability(p,'workshop:modern'))!.available,true);
   // Existing metadata survives a target-version change but must not activate an incompatible pack.
@@ -150,17 +153,17 @@ test('Addon minimum engine versions reject enabling and preserve explicit reason
   await assert.rejects(manager.setEnabled(p,info.id,true),/不兼容/);assert.deepEqual(p.metadata.enabledAddons,[info.id]);
   const availability=await manager.availability(p,'workshop:modern');assert.equal(availability!.available,false);assert.match(availability!.reason!,/1\.20\.12\.01/);assert.equal(await manager.availability(p,'workshop:not_defined'),undefined);
   const definition=await manager.definition(p,'workshop:modern');assert.equal(definition!.available,false);assert.deepEqual(definition!.faces,{});assert.ok(definition!.warning);assert.deepEqual(await manager.search(p),[]);
-  const output=await manager.exportedFiles(p);assert.equal(output['world_behavior_packs.json'],undefined);assert.ok(!Object.keys(output).some(path=>path.startsWith('behavior_packs/')));const report=JSON.parse(Buffer.from(output['mcbuild/addon-compatibility.json']).toString());assert.equal(report.version,p.version);assert.equal(report.skipped[0].id,info.id);
+  const output=await manager.exportedFiles(p);assert.equal(output['world_behavior_packs.json'],undefined);assert.ok(!Object.keys(output).some(path=>path.startsWith('behavior_packs/')));const report=JSON.parse(Buffer.from(output['dynamicx/addon-compatibility.json']).toString());assert.equal(report.version,p.version);assert.equal(report.skipped[0].id,info.id);
   await manager.setEnabled(p,info.id,false);assert.equal(await manager.availability(p,'workshop:modern'),undefined);
  }finally{await rm(root,{recursive:true,force:true});}
 });
 
 test('Addon compatibility compares numerically and excludes incompatible shared texture providers',async()=>{
- const root=await mkdtemp(join(tmpdir(),'mcbuild-addon-texture-version-'));try{
+ const root=await mkdtemp(join(tmpdir(),'dynamicx-addon-texture-version-'));try{
   const manager=new Addons(join(root,'data'));await manager.init();const bp=await addon(root,'legacy',[1,20,12]),rp=await addon(root,'modern_rp',[1,26,0],true),unversioned=await addon(root,'no_minimum',undefined);const b=await manager.import(bp.source),r=await manager.import(rp.source),u=await manager.import(unversioned.source),p=project(LATEST_VERSION);
   await manager.setEnabled(p,b.id,true);await manager.setEnabled(p,r.id,true);assert.equal((await manager.definition(p,'workshop:legacy'))!.warning,undefined);
   p.version='1.20.12.01';assert.equal((await manager.availability(p,'workshop:legacy'))!.available,true);const legacy=await manager.definition(p,'workshop:legacy');assert.equal(legacy!.available,true);assert.deepEqual(legacy!.faces,{});assert.match(legacy!.warning!,/纹理缺失/);
   await manager.setEnabled(p,u.id,true);const list=await manager.list(p);assert.equal(list.addons.find(x=>x.id===b.id)!.compatible,true);assert.equal(list.addons.find(x=>x.id===r.id)!.compatible,false);assert.equal(list.addons.find(x=>x.id===u.id)!.compatible,true);
-  const output=await manager.exportedFiles(p);assert.ok(output[`behavior_packs/mcbuild_${bp.uuid}/manifest.json`]);assert.equal(output['world_resource_packs.json'],undefined);assert.ok(!Object.keys(output).some(path=>path.startsWith('resource_packs/')));
+  const output=await manager.exportedFiles(p);assert.ok(output[`behavior_packs/dynamicx_${bp.uuid}/manifest.json`]);assert.equal(output['world_resource_packs.json'],undefined);assert.ok(!Object.keys(output).some(path=>path.startsWith('resource_packs/')));
  }finally{await rm(root,{recursive:true,force:true});}
 });

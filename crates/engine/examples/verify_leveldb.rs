@@ -1,6 +1,6 @@
 //! Independent compatibility check for the TypeScript .mcworld LevelDB writer.
 //! Run against a disposable extracted copy: LevelDB recovery can rewrite its files.
-//! cargo run -p mcbuild-engine --example verify_leveldb -- .mcbuild/verify-world/db
+//! cargo run -p dynamicx-engine --example verify_leveldb -- .dynamicx/verify-world/db
 use rusty_leveldb::{LdbIterator, Options, DB};
 use std::{collections::BTreeSet, env, process};
 fn verify() -> Result<(), String> {

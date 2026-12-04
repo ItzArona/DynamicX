@@ -12,7 +12,7 @@ async function token() {
   return sessionPromise;
 }
 export async function post<T>(path: string, body: unknown): Promise<T> {
-  const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-MCBuild-UI': await token()}, body: JSON.stringify(body)});
+  const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-DynamicX-UI': await token()}, body: JSON.stringify(body)});
   const data = await response.json();
   if (!response.ok) { if (response.status === 403) sessionToken = undefined; throw new Error(data.error || `请求失败 (${response.status})`); }
   return data as T;

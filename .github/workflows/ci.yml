@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Rust, TypeScript and fixture tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Check Rust formatting
+        run: cargo fmt --all --check
+      - name: Check Rust warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test Rust
+        run: cargo test --workspace
+      - name: Check TypeScript and WebUI build
+        run: npm run typecheck
+      - name: Test without proprietary Minecraft resources
+        run: npm run test:ci

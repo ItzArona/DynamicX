@@ -1,18 +1,36 @@
 {
-  "name": "mcbuild-mcp", "version": "0.1.0", "private": true, "type": "module",
+  "name": "dynamicx",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
   "description": "Local Minecraft Bedrock building workbench, MCP server and Rust geometry/NBT engine",
-  "workspaces": ["apps/server", "apps/web"],
+  "workspaces": [
+    "apps/server",
+    "apps/web"
+  ],
   "scripts": {
-    "build:engine": "cargo build --release -p mcbuild-engine",
-    "build": "npm run build:engine && npm run build -w @mcbuild/server && npm run build -w @mcbuild/web",
+    "build:engine": "cargo build --release -p dynamicx-engine",
+    "build": "npm run build:engine && npm run build -w @dynamicx/server && npm run build -w @dynamicx/web",
     "start": "node apps/server/dist/index.js --http",
     "mcp": "node apps/server/dist/index.js --stdio",
     "dev": "tsx apps/server/src/index.ts --http",
-    "dev:web": "npm run dev -w @mcbuild/web",
-    "typecheck": "tsc -p apps/server/tsconfig.json --noEmit && npm run build -w @mcbuild/web",
-    "test": "cargo test && cargo build -p mcbuild-engine && tsx --test tests/*.test.ts",
-    "test:browser": "node scripts/browser-smoke.cjs"
+    "dev:web": "npm run dev -w @dynamicx/web",
+    "typecheck": "tsc -p apps/server/tsconfig.json --noEmit && npm run build -w @dynamicx/web",
+    "test": "node scripts/run-tests.mjs --local",
+    "test:browser": "node scripts/browser-smoke.cjs",
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:binary": "npm run build:wasm && npm run build -w @dynamicx/web && node scripts/build-binary.mjs",
+    "test:binary": "node scripts/binary-smoke.mjs",
+    "test:ci": "node scripts/run-tests.mjs"
   },
-  "engines": {"node": ">=22"},
-  "devDependencies": {"@types/node": "^22.19.0", "tsx": "^4.21.0", "typescript": "^5.9.3"}
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "esbuild": "^0.28.2",
+    "postject": "^1.0.0-alpha.6",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  }
 }

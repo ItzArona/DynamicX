@@ -4,6 +4,7 @@ import { join,resolve,sep,extname } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import type { Service } from './service.js';
 import { LATEST_VERSION } from './types.js';
+import { embedded, embeddedAsset } from './runtime.js';
 
 function json(res:ServerResponse,status:number,value:unknown){const body=JSON.stringify(value);res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(body);}
 async function body(req:IncomingMessage):Promise<any>{
@@ -27,7 +28,7 @@ export function createHttp(service:Service){
       if(!trusted(req,service.port)){json(res,403,{error:'仅允许本机工作台访问'});return;}
       const url=new URL(req.url||'/',`http://127.0.0.1:${service.port}`),path=decodeURIComponent(url.pathname);
       if(req.method==='POST'){
-        const token=req.headers['x-mcbuild-ui'];
+        const token=req.headers['x-dynamicx-ui'];
         if(typeof token!=='string'||Buffer.byteLength(token)!==Buffer.byteLength(service.sessionToken)||!timingSafeEqual(Buffer.from(token),Buffer.from(service.sessionToken))){json(res,403,{error:'缺少工作台会话令牌'});return;}
         if(path.startsWith('/api/references/')){const projectId=path.slice('/api/references/'.length);await service.store.get(projectId);const data=await body(req);if(typeof data.base64!=='string'||data.base64.length>14*1024*1024||typeof data.name!=='string')throw new Error('参考图上传参数无效');const result=await service.collaboration.addReference(projectId,data.name,Buffer.from(data.base64,'base64'),data.mime);service.emit('change',{type:'references',projectId});json(res,200,result);return;}
         if(path.startsWith('/api/tools/')){json(res,200,await service.call(path.slice('/api/tools/'.length),await body(req)));return;}
@@ -54,11 +55,19 @@ export function createHttp(service:Service){
         const heartbeat=setInterval(()=>res.write(': heartbeat\n\n'),20000);req.on('close',()=>{clearInterval(heartbeat);service.off('change',onChange);});return;
       }
       if(path.startsWith('/api/')){json(res,404,{error:'接口不存在'});return;}
+      const contentType:Record<string,string>={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2'};
+      if(embedded){
+        if(path.includes('..')||path.includes('\\')){json(res,403,{error:'非法文件路径'});return;}
+        let key='web'+(path==='/'?'/index.html':path),content=embeddedAsset(key);
+        if(!content&&!extname(path)){key='web/index.html';content=embeddedAsset(key);}
+        if(!content){json(res,404,{error:'文件不存在'});return;}
+        res.writeHead(200,{'Content-Type':contentType[extname(key)]||'application/octet-stream'});res.end(content);return;
+      }
       const dist=resolve(service.root,'apps/web/dist'),requested=resolve(dist,'.'+(path==='/'?'/index.html':path));
       if(!requested.startsWith(dist+sep)){json(res,403,{error:'非法文件路径'});return;}
       let file=requested;
       try{if(!(await stat(file)).isFile())throw new Error();}catch{if(extname(path)){json(res,404,{error:'文件不存在'});return;}file=join(dist,'index.html');}
-      const content=await readFile(file);const contentType:Record<string,string>={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2'};
+      const content=await readFile(file);
       res.writeHead(200,{'Content-Type':contentType[extname(file)]||'application/octet-stream'});res.end(content);
     }catch(e){if(!res.headersSent)json(res,400,{error:(e as Error).message});else res.end();}
   });

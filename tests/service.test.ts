@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { Service } from '../apps/server/src/service.js';
 import { createHttp } from '../apps/server/src/http.js';
 import { unzipSync } from 'fflate';
+import { testRoot, resourceFile, resourceDescription, useNativeTestEngine } from './support/environment.js';
 
-async function fixture(){process.env.MCBUILD_ENGINE=join(process.cwd(),'target/debug/mcbuild-engine');const dir=await mkdtemp(join(tmpdir(),'mcbuild-test-'));const service=new Service(process.cwd(),dir,19473);await service.init();return {service,dir,close:async()=>{service.close();await rm(dir,{recursive:true,force:true});}};}
+async function fixture(){useNativeTestEngine();const dir=await mkdtemp(join(tmpdir(),'dynamicx-test-'));const service=new Service(testRoot,dir,19473);await service.init();return {service,dir,close:async()=>{service.close();await rm(dir,{recursive:true,force:true});}};}
 
 test('project edits serialize, persist, undo, export and import with NBT',{timeout:120000},async()=>{
  const f=await fixture();try{
@@ -45,8 +46,8 @@ test('sparse world export is not restricted by the optional dense structure back
   await s.call('block_batch',{projectId,blocks:[{pos:[0,0,0],name:'minecraft:stone'},{pos:[4096,0,4096],name:'minecraft:gold_block'}]});
   await assert.rejects(s.call('export_structure',{projectId}),/4,000,000/);
   const output=(await s.call('export_world',{projectId})).result,files=unzipSync(await readFile(output.path));
-  assert.equal(output.chunkCount,2);assert(files['db/000002.log']);assert(!files['mcbuild/structure.mcstructure']);
-  assert.equal(JSON.parse(Buffer.from(files['mcbuild/project.json']).toString()).blocks.length,2);
+  assert.equal(output.chunkCount,2);assert(files['db/000002.log']);assert(!files['dynamicx/structure.mcstructure']);
+  assert.equal(JSON.parse(Buffer.from(files['dynamicx/project.json']).toString()).blocks.length,2);
   assert(output.notes.some((n:string)=>n.includes('省略密集结构备份')));
  }finally{await f.close();}
 });
@@ -57,22 +58,22 @@ test('HTTP rejects foreign sites and mutations without session token',{timeout:1
   assert.equal((await fetch(base+'/api/status',{headers:{Origin:'https://evil.example'}})).status,403);
   assert.equal((await fetch(base+'/api/tools/project_create',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,403);
   const session=await (await fetch(base+'/api/session')).json() as {token:string};
-  const response=await fetch(base+'/api/tools/project_create',{method:'POST',headers:{'Content-Type':'application/json','X-MCBuild-UI':session.token},body:JSON.stringify({name:'HTTP测试',version:'1.26.0.2'})});assert.equal(response.status,200);const p=await response.json() as any;assert(p.project.id);
+  const response=await fetch(base+'/api/tools/project_create',{method:'POST',headers:{'Content-Type':'application/json','X-DynamicX-UI':session.token},body:JSON.stringify({name:'HTTP测试',version:'1.26.0.2'})});assert.equal(response.status,200);const p=await response.json() as any;assert(p.project.id);
  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await f.close();}
 });
 
-test('official bytes match exact and shared source layers without texture copies',{timeout:120000},async()=>{
+test(`${resourceDescription}: exact and shared source layers preserve bytes without copies`,{timeout:120000},async()=>{
  const f=await fixture();try{const r=f.service.resources;assert(r.versions().find(x=>x.version==='1.26.0.2')!.available);
   const d=await r.definition('1.26.0.2','minecraft:stone');assert.equal(Object.keys(d.faces).length,6);
-  const texture=await r.texture('1.26.0.2','textures/blocks/stone');const original=await readFile('MinecraftBE-Resources/resource_packs/vanilla_1.21.90/textures/blocks/stone.png');assert.deepEqual(texture,original);
+  const texture=await r.texture('1.26.0.2','vanilla_1.21.90/textures/blocks/stone.png');const original=await readFile(resourceFile('vanilla_1.21.90/textures/blocks/stone.png'));assert.deepEqual(texture,original);
   const old=await r.definition('1.20.12.01','minecraft:stone');assert.equal(old.available,true);assert.equal(Object.keys(old.faces).length,6);
   assert.equal(old.resourceMode,'shared');assert.equal(old.resourceVersion,'1.26.0.2');
-  const oldBytes=await r.texture('1.20.12.01','textures/blocks/stone');
-  assert.deepEqual(oldBytes,await readFile('MinecraftBE-Resources/resource_packs/vanilla/textures/blocks/stone.png'));
+  const oldBytes=await r.texture('1.26.0.2','vanilla/textures/blocks/stone.png');
+  assert.deepEqual(oldBytes,await readFile(resourceFile('vanilla/textures/blocks/stone.png')));
   for(const definition of [d,old]){
     const url=definition.faces.up!,parts=url.slice('/api/textures/'.length).split('/'),sourceVersion=parts.shift()!,layerPath=parts.join('/');
     assert.equal(sourceVersion,'1.26.0.2');assert.match(layerPath,/^vanilla(?:_[\d.]+)?\/textures\/blocks\/stone\.png$/);
-    assert.deepEqual(await r.texture(sourceVersion,layerPath),await readFile(join('MinecraftBE-Resources/resource_packs',layerPath)));
+    assert.deepEqual(await r.texture(sourceVersion,layerPath),await readFile(resourceFile(layerPath)));
   }
   // The old target selects the original cherry layer from the same source installation.
   const oldCherry=await r.definition('1.20.12.01','minecraft:cherry_planks');

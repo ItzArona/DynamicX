@@ -1,9 +1,12 @@
 [package]
-name = "mcbuild-engine"
+name = "dynamicx-engine"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "Bounded sparse Bedrock building engine and little-endian NBT codec"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -5,7 +5,8 @@ flowchart LR
   LLM[MCP 客户端] -->|stdio / 55 tools| MCP[TypeScript MCP]
   MCP --> S[单实例项目服务]
   UI[React WebUI] -->|HTTP + SSE| S
-  S -->|NDJSON| Rust[Rust 几何与 NBT]
+  S -->|单文件：JSON / Worker| Wasm[内嵌 Rust WebAssembly]
+  S -->|源码：NDJSON| Rust[原生 Rust worker]
   S --> Store[原子 JSON 保存与压缩历史]
   S --> Resources[官方资源解析]
   Resources --> APK[本机 APK / resource_packs]
@@ -15,9 +16,11 @@ flowchart LR
 
 `apps/server/src/catalog.ts` 是 55 个工具的唯一注册表。Zod 参数校验、MCP 元数据和 HTTP 调用共享它。WebUI 只有预览与标记功能。实体授权只通过对话确认，MCP 提示词提醒 LLM 获得用户明确授权，不存在强制门禁。
 
-Rust 进程是无文件权限需求的纯计算 worker。每条 NDJSON 请求包含操作、参数与项目，成功后返回新的项目，失败不修改已有数据。服务层串行处理变更，确保同一建筑不会被交错覆盖。所有 MCP 客户端使用同一个 HTTP 服务；输出协议与日志分开。
+Rust 核心是无文件访问需求的纯计算模块。单文件分发使用 Node SEA 内嵌的 Wasm，放在 worker_threads 中执行；源码开发默认使用原生 NDJSON worker。两种入口共用 Rust 操作实现与 JSON 协议，请求包含操作、参数与项目，成功后返回新项目，失败不修改已有数据。服务层串行处理变更，确保同一建筑不会被交错覆盖。所有 MCP 客户端使用同一个 HTTP 服务；输出协议与日志分开。
 
-项目保存使用临时文件与 rename；撤销快照使用 gzip，保留 20 步。大项目的 NDJSON 全量传递和 JSON 快照有成本，后续可升级为分块存储 / 变更集，目前已通过操作体积和载荷限制控制内存。不要把最大上限当作每台手机都能流畅预览的性能承诺。
+项目保存使用临时文件与 rename；撤销快照使用 gzip，保留 20 步。大项目的全量 JSON 传递和快照有成本，后续可升级为分块存储 / 变更集，目前已通过操作体积和载荷限制控制内存。不要把最大上限当作每台手机都能流畅预览的性能承诺。
+
+SEA 同时内嵌 Node.js 运行时、TypeScript 服务和 WebUI，不内嵌有版权的 Minecraft 材质或用户数据。二进制默认以实际可执行文件目录为应用根目录，数据落在旁边的 `.dynamicx/`；参数由 `runtime.ts` 统一解析，源码模式根目录由模块路径确定。`--print-paths` 不创建目录。开发模式可指定原生或 Wasm 引擎路径，单文件始终使用内嵌 Wasm。
 
 资源解析使用 JSONC（官方文件包含注释 / 尾逗号），逐版本层读取方块和地形纹理定义。项目版本决定合并到哪一层，资源来源版本只标识真实 APK。优先使用已注册的同版源，否则自动共享基础 manifest 和历史层可覆盖目标的较新版源；不会为旧目标生成重复登记或资源目录。PNG 原样提供；TGA 使用无损转换。同一文件的 URL 包含实际源版本和层目录，内存图像缓存按真实文件路径共用。WebUI 不从外部 CDN 拉取素材。缺失资源有显式列表。
 

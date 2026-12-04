@@ -83,8 +83,8 @@ export function exportWorld(project:Project,level:Buffer,structure:Buffer|null,i
     if(entities.length){const ids:Buffer[]=[];for(const e of entities){const uid=nextId++,key=i64(uid);ids.push(key);entries.push({key:Buffer.concat([Buffer.from('actorprefix'),key]),value:entityNbt(e,uid)});}entries.push({key:Buffer.concat([Buffer.from('digp'),i32(cx),i32(cz)]),value:Buffer.concat(ids)});}
   }
   const backupNote=structure?'包含 .mcstructure 备份和完整项目 JSON。':'建筑边界超过 400 万格，省略密集结构备份；完整建筑仍保存在区块数据库和项目 JSON 中。';
-  const readme=`MCBuild 导出: ${project.name}\n目标 Minecraft Bedrock: ${project.version}\n含原生 LevelDB v9 子区块、方块实体和 level.dat。\n${backupNote}\n此环境未运行官方 Minecraft，请导入目标版本后验证游戏逻辑。\n实体: ${includeEntities?'已按参数包含；用户授权由对话确认':'已排除'}\n`;
-  const files:Record<string,Uint8Array>={...addonFiles,...leveldbFiles(entries),'level.dat':level,'levelname.txt':strToU8(project.name),'mcbuild/project.json':strToU8(JSON.stringify({...project,entities:includeEntities?project.entities:[]})),'mcbuild/README.txt':strToU8(readme)};
-  if(structure)files['mcbuild/structure.mcstructure']=structure;
+  const readme=`DynamicX 导出: ${project.name}\n目标 Minecraft Bedrock: ${project.version}\n含原生 LevelDB v9 子区块、方块实体和 level.dat。\n${backupNote}\n此环境未运行官方 Minecraft，请导入目标版本后验证游戏逻辑。\n实体: ${includeEntities?'已按参数包含；用户授权由对话确认':'已排除'}\n`;
+  const files:Record<string,Uint8Array>={...addonFiles,...leveldbFiles(entries),'level.dat':level,'levelname.txt':strToU8(project.name),'dynamicx/project.json':strToU8(JSON.stringify({...project,entities:includeEntities?project.entities:[]})),'dynamicx/README.txt':strToU8(readme)};
+  if(structure)files['dynamicx/structure.mcstructure']=structure;
   return {bytes:Buffer.from(zipSync(files,{level:6})),chunkCount:chunks.size,recordCount:entries.length,notes:['文件结构已按 Bedrock 格式写入；仍需在目标版本 Minecraft 中验收。','不支持第二层流体方块；项目使用单层方块模型。',backupNote]};
 }

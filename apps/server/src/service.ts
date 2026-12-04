@@ -11,6 +11,7 @@ import { exportWorld,tag } from './world.js';
 import { blockKey,keyOf,LATEST_VERSION,type Project,type Vec3 } from './types.js';
 import { CollaborationData } from './collaboration.js';
 import { Addons } from './addons.js';
+import { applicationVersion, embedded } from './runtime.js';
 
 export class Service extends EventEmitter {
   readonly engine:Engine;
@@ -24,7 +25,7 @@ export class Service extends EventEmitter {
   engineReady=false;
   constructor(readonly root:string,readonly data:string,readonly port:number){super();this.engine=new Engine(root);this.store=new ProjectStore(data);this.resources=new Resources(root,data);this.collaboration=new CollaborationData(data,this.engine);this.addons=new Addons(data);}
   async init(){await this.store.init();await this.resources.init();await this.collaboration.init();await this.addons.init();try{await this.engine.call('ping');this.engineReady=true;}catch(e){process.stderr.write((e as Error).message+'\n');}}
-  status(projectId?:string){return {name:'mcbuild-mcp',version:'0.1.0',root:this.root,engineReady:this.engineReady,recommendedVersion:LATEST_VERSION,versionPolicy:'latest-unless-explicit',versions:this.resources.versions(),resources:this.resources.sources(),tools:catalog.map(({name,description,group,readOnly})=>({name,description,group,readOnly})),entityPolicy:{mode:'prompt',warning:'使用实体前，LLM 必须在对话中获得用户明确授权。无技术门禁。'},limits:{maxBlocks:1_000_000,maxVolume:4_000_000,maxHistory:20},dryRun:{fidelity:'subset',authoritative:false}};}
+  status(projectId?:string){return {name:'dynamicx',version:applicationVersion,root:this.root,data:this.data,embedded,engineReady:this.engineReady,recommendedVersion:LATEST_VERSION,versionPolicy:'latest-unless-explicit',versions:this.resources.versions(),resources:this.resources.sources(),tools:catalog.map(({name,description,group,readOnly})=>({name,description,group,readOnly})),entityPolicy:{mode:'prompt',warning:'使用实体前，LLM 必须在对话中获得用户明确授权。无技术门禁。'},limits:{maxBlocks:1_000_000,maxVolume:4_000_000,maxHistory:20},dryRun:{fidelity:'subset',authoritative:false}};}
   call(name:string,args:unknown):Promise<any>{const action=()=>this.dispatch(name,args);const result=this.queue.then(action,action);this.queue=result.catch(()=>{});return result;}
   private async dispatch(name:string,input:unknown){
     const tool=toolsByName.get(name);if(!tool)throw new Error('未知工具 '+name);
