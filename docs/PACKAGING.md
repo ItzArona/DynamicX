@@ -8,11 +8,12 @@ DynamicX 使用 Node.js SEA（Single Executable Application），内嵌打包后
 
 ## 本机构建
 
-需要 Node.js 24.7.0+、Rust stable、npm 和本平台链接工具：
+需要 Node.js 24.7.0+、Rust stable、npm 和本平台链接工具。Rustup 环境同时安装与编译器匹配的 `rust-src`，用于收集标准库版权与许可正文：
 
 ```sh
 npm ci
 rustup target add wasm32-unknown-unknown
+rustup component add rust-src
 npm run build:binary
 npm run test:binary
 ```
@@ -89,7 +90,7 @@ Android 专用注入器保留 ELF 布局并处理 Bionic 加载器差异，只�
 
 [ci.yml](../.github/workflows/ci.yml) 在 PR 和分支提交中运行 Rust 格式、Clippy、测试，以及 npm 类型检查和无官方素材的 `test:ci`。
 
-[build.yml](../.github/workflows/build.yml) 在各原生 runner 使用 Node 24、Rust stable 与 Wasm target，依次运行 `npm ci`、`npm run build:binary`、`npm run test:binary`。成功后核对可执行文件摘要、保护格式和两份许可正文，将可执行文件、`.sha256`、`build-info.json`、`LICENSE`、`THIRD-PARTY-NOTICES.txt` 打成平台归档并上传 artifact，归档也提供 SHA-256。
+[build.yml](../.github/workflows/build.yml) 在各原生 runner 使用 Node 24、Rust stable、Wasm target 与 `rust-src`，依次运行 `npm ci`、`npm run build:binary`、`npm run test:binary`。成功后核对可执行文件摘要、保护格式和两份许可正文，将可执行文件、`.sha256`、`build-info.json`、`LICENSE`、`THIRD-PARTY-NOTICES.txt` 打成平台归档并上传 artifact，归档也提供 SHA-256。
 
 普通提交与手动运行只生成 artifacts。推送与 `package.json` 版本一致的 `v*` 标签时，所有矩阵构建成功后才进入 release job；它将归档与归档校验文件作为 Release 附件。
 

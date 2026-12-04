@@ -5,15 +5,23 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { archiveInvocation, generateLegalNotices } from '../scripts/legal-notices.mjs';
+import { archiveInvocation, generateLegalNotices, rustSourceArchive } from '../scripts/legal-notices.mjs';
+
+test('Windows rust-src fallback uses the official gzip archive for the exact release or nightly date',()=>{
+  const stable={release:'1.100.1',date:'2026-11-25'};
+  assert.deepEqual(rustSourceArchive(stable,'win32'),{component:'rust-src-1.100.1',filename:'rust-src-1.100.1.tar.gz',url:'https://static.rust-lang.org/dist/rust-src-1.100.1.tar.gz'});
+  assert.equal(rustSourceArchive(stable,'linux').filename,'rust-src-1.100.1.tar.xz');
+  assert.equal(rustSourceArchive(stable,'darwin').filename,'rust-src-1.100.1.tar.xz');
+  assert.equal(rustSourceArchive({release:'1.101.0-nightly',date:'2026-12-01'},'win32').url,'https://static.rust-lang.org/dist/2026-12-01/rust-src-nightly.tar.gz');
+});
 
 test('Windows archives use system tar without drive-qualified command arguments',()=>{
-  const archive='D:\\a\\project with spaces\\target\\rust-src-1.100.1.tar.xz';
+  const archive='D:\\a\\project with spaces\\target\\rust-src-1.100.1.tar.gz';
   const command=archiveInvocation(archive,'win32',{SystemRoot:'C:\\Windows'});
   assert.equal(command.command,'C:\\Windows\\System32\\tar.exe');
   assert.equal(command.cwd,'D:\\a\\project with spaces\\target');
-  assert.deepEqual(command.listArgs,['-tf','rust-src-1.100.1.tar.xz']);
-  assert.deepEqual(command.extractArgs,['-xf','rust-src-1.100.1.tar.xz','-C','.']);
+  assert.deepEqual(command.listArgs,['-tf','rust-src-1.100.1.tar.gz']);
+  assert.deepEqual(command.extractArgs,['-xf','rust-src-1.100.1.tar.gz','-C','.']);
 });
 
 test('license archives list and extract from paths containing spaces and host-like punctuation',async t=>{
@@ -22,8 +30,8 @@ test('license archives list and extract from paths containing spaces and host-li
   await mkdir(join(directory,'input/component'),{recursive:true});
   const original='Complete original copyright and license fixture.\n';
   await writeFile(join(directory,'input/component/LICENSE'),original);
-  const command=archiveInvocation(join(directory,'source.tar.xz'));
-  childProcess.execFileSync(command.command,['-cJf','source.tar.xz','-C','input','component'],{cwd:directory,timeout:10_000});
+  const command=archiveInvocation(join(directory,'source.tar.gz'));
+  childProcess.execFileSync(command.command,['-czf','source.tar.gz','-C','input','component'],{cwd:directory,timeout:10_000});
   const entries=childProcess.execFileSync(command.command,command.listArgs,{cwd:command.cwd,encoding:'utf8',timeout:10_000});
   assert.match(entries,/component\/LICENSE/);
   childProcess.execFileSync(command.command,command.extractArgs,{cwd:command.cwd,timeout:10_000});

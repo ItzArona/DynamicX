@@ -155,17 +155,24 @@ async function rustDependencies(root,cache,registryDirectories){
   return sections.join('');
 }
 
+export function rustSourceArchive(version,platform=process.platform){
+  const component=`rust-src-${/^\d+\.\d+\.\d+$/.test(version.release)?version.release:version.release.includes('nightly')?'nightly':'beta'}`;
+  const base=/^\d+\.\d+\.\d+$/.test(version.release)?'https://static.rust-lang.org/dist':`https://static.rust-lang.org/dist/${version.date}`;
+  // Windows' bundled tar can stall on Rust's xz archives. The official gzip
+  // distribution has its own checksum and needs only tar's built-in gzip support.
+  const filename=component+(platform==='win32'?'.tar.gz':'.tar.xz');
+  return {component,filename,url:`${base}/${filename}`};
+}
 async function rustSources(root,cache,targetDir,sysroot,version){
   const supplied=process.env.DYNAMICX_RUST_SRC?resolve(root,process.env.DYNAMICX_RUST_SRC):undefined;
-  const component=`rust-src-${/^\d+\.\d+\.\d+$/.test(version.release)?version.release:version.release.includes('nightly')?'nightly':'beta'}`;
+  const {component,filename,url}=rustSourceArchive(version);
   const candidates=[supplied,join(sysroot,'lib/rustlib/src/rust/library'),join(targetDir,'wasm-build',component,'rust-src/lib/rustlib/src/rust/library')].filter(Boolean);
   for(const library of candidates)if(existsSync(join(library,'core/Cargo.toml'))&&existsSync(join(library,'Cargo.lock')))return library;
   if(supplied)throw new Error('DYNAMICX_RUST_SRC does not contain the matching standard-library sources');
-  const base=/^\d+\.\d+\.\d+$/.test(version.release)?'https://static.rust-lang.org/dist':`https://static.rust-lang.org/dist/${version.date}`;
-  const url=`${base}/${component}.tar.xz`,bytes=await download(cache,url,128*1024*1024);
+  const bytes=await download(cache,url,128*1024*1024);
   const expected=text(await download(cache,url+'.sha256')).trim().split(/\s+/)[0];
   if(!/^[a-f0-9]{64}$/.test(expected)||sha256(bytes)!==expected)throw new Error(`Official rust-src checksum mismatch for ${version.release}`);
-  const directory=await unpack(join(cache,'rust-src'),join(cache,'rust-src',component+'.tar.xz'),component,bytes);
+  const directory=await unpack(join(cache,'rust-src'),join(cache,'rust-src',filename),component,bytes);
   const library=join(directory,'rust-src/lib/rustlib/src/rust/library');
   if(!existsSync(join(library,'core/Cargo.toml'))||!existsSync(join(library,'Cargo.lock')))throw new Error('Official rust-src archive lacks standard-library sources');
   return library;
