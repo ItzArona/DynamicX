@@ -12,6 +12,7 @@ export interface BlockDefinition {
   faceTints?: Partial<Record<'up'|'down'|'north'|'south'|'east'|'west', string>>;
   transparent?: boolean; source: string; geometry?: string; warning?: string;
   available?: boolean | null; version?: string;
+  resourceVersion?: string | null; resourceMode?: 'exact' | 'shared' | 'missing';
 }
 export const VERSIONS = ['1.26.0.2', '1.20.12.01'] as const;
 export const LATEST_VERSION = VERSIONS[0];

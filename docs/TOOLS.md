@@ -21,10 +21,10 @@
 
 | 工具 | 用途 |
 | --- | --- |
-| `resource_versions` | 查看支持的版本、官方资源是否可用及 recommended 推荐标志。除非用户明确指定其他版本，优先选择最新支持版本 1.26.0.2。 |
-| `resource_import` | 从本地官方 APK/ZIP 或 resource_packs 目录导入指定版本材质。请准确指定来源版本；不会下载或分发官方资源。 |
-| `resource_search` | 搜索目标版本可用方块与官方纹理。有 projectId 时自动采用项目版本并包含兼容的已启用 Addons；无项目时 version 默认为最新版。 |
-| `resource_block` | 获取目标版本方块的 available 状态、各面材质与预览限制。projectId 自动采用项目版本并解析兼容的已启用 Addons；available=null 表示资源缺失而无法确认。 |
+| `resource_versions` | 查看目标版本、自动解析的 resourceVersion / resourceMode 和 recommended 推荐标志。同一官方分层资源可覆盖多个项目版本，无需重复导入。除非用户明确指定其他版本，优先选择最新支持版本 1.26.0.2。 |
+| `resource_import` | 注册一套本地官方 APK/ZIP 或 resource_packs 分层资源；version 指实际来源版本，多个项目版本会自动共享并选择对应 vanilla 层，不必逐版本导入。不会下载或分发官方资源。 |
+| `resource_search` | 按项目版本筛选共享官方资源中的可用方块与纹理。有 projectId 时自动采用项目版本并包含兼容的已启用 Addons；无项目时 version 默认为最新版。 |
+| `resource_block` | 获取目标版本方块的 available 状态、各面材质与预览限制。projectId 自动采用项目版本并解析兼容的已启用 Addons；available=null 表示尚无覆盖目标版本的官方资源；resourceVersion 记录真实来源版本。 |
 
 ## 预览
 

@@ -7,7 +7,7 @@ export interface Project { id: string; name: string; version: string; createdAt:
 export interface ProjectSummary { id: string; name: string; version: string; blockCount: number; entityCount: number }
 export interface BlockDefinition { name: string; faces: Partial<Record<'up' | 'down' | 'north' | 'south' | 'east' | 'west', string>>; faceTints?: Partial<Record<'up' | 'down' | 'north' | 'south' | 'east' | 'west', string>>; transparent?: boolean; source: string; geometry?: string; warning?: string }
 export interface Preview { project: Project; definitions: Record<string, BlockDefinition>; missing: string[] }
-export interface VersionInfo { version: string; available: boolean; recommended?: boolean; source?: string; note?: string }
+export interface VersionInfo { version: string; available: boolean; recommended?: boolean; resourceVersion?: string | null; resourceMode?: 'exact' | 'shared' | 'missing'; source?: string; note?: string }
 export interface Status { recommendedVersion?: string; versionPolicy?: 'latest-unless-explicit'; engineReady: boolean; versions: VersionInfo[]; tools: {name: string; description: string; group: string; readOnly: boolean}[] }
 export const blockKey = (b: Pick<Block, 'name' | 'states'>) => b.name + '|' + JSON.stringify(Object.fromEntries(Object.entries(b.states || {}).sort(([a], [c]) => a.localeCompare(c))));
 export const shortName = (name: string) => name.replace(/^minecraft:/, '');

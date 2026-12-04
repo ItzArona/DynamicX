@@ -37,22 +37,24 @@ stdio 会自动启动 WebUI；如果同一工作目录的服务已经在运行�
 
 推荐给 LLM 的任务说明：
 
-> 先调用 resource_versions；除非我明确指定其他版本，project_create 省略 version 使用最新支持版本。若我指定旧版，保持该版本并导入其官方资源。用 resource_search {projectId} 查询该项目可用方块。先确定建筑分区和材料，以 block_batch、shape_*、terrain_* 与 region_stack 分批建造。通过 project_preview 让我检查，导出前执行 project_validate。只有在对话中得到我明确授权后才能使用实体。不要把 dry_run 的子集结果当作官方游戏验证。
+> 先调用 resource_versions；除非我明确指定其他版本，project_create 省略 version 使用最新支持版本。若我指定旧版，保持该版本，从现有官方分层资源自适应取用。用 resource_search {projectId} 查询该项目可用方块。先确定建筑分区和材料，以 block_batch、shape_*、terrain_* 与 region_stack 分批建造。通过 project_preview 让我检查，导出前执行 project_validate。只有在对话中得到我明确授权后才能使用实体。不要把 dry_run 的子集结果当作官方游戏验证。
 
 ## 官方资源与版本
 
-支持的目标配置：**1.26.0.2**、**1.20.12.01**。最新推荐版本为 **1.26.0.2**；LLM 创建项目时可指定 `version`，省略即采用最新版。只有用户明确要求其他版本时才应选旧版。资源来源严格分开，不会把新版材质作为旧版材质。
+支持的目标配置：**1.26.0.2**、**1.20.12.01**。最新推荐版本为 **1.26.0.2**；LLM 创建项目时可指定 `version`，省略即采用最新版。只有用户明确要求其他版本时才应选旧版。项目目标版本与资源来源版本分开：一套官方分层资源可以服务多个目标版本，无需逐版本存储副本。
 
 - 默认识别 `MinecraftBE-Resources/resource_packs`，对应本仓库已有的 `Minecraft_1.26.0.2.apk`。
-- 也可直接放置 `MinecraftBE-Resources/Minecraft_1.26.0.2.apk` 或 `Minecraft_1.20.12.01.apk`，启动时提取所需资源。
-- 通过 `resource_import {version,path}` 导入本地官方 APK / ZIP / 已解包 `resource_packs` 目录。手动指定的版本必须与真实来源一致。
-- 当前提供的文件只有 **1.26.0.2**。**1.20.12.01 没有独立资源，也未在该游戏版本验收**；可以创建旧版项目，新增官方方块前需要导入该版本资源。不会因资源缺失自行改用新版。
-- 读取官方 `blocks.json` 与 `terrain_texture.json`，按 vanilla 版本层合并；支持 PNG 与无损 TGA→PNG 转换。像素来自原始资源，不生成替代贴图，不用色块代替方块。
+- 也可直接放置官方 APK；启动时只在现有资源无法覆盖目标版本时提取所需资源。多个项目版本共用已解包目录。
+- `resource_import {version,path}` 注册官方 APK / ZIP / 已解包目录，`version` 表示真实来源版本。按文件大小与修改时间复用未变化的已提取 APK；更新后替换服务自身创建的旧提取目录，不删除用户原始资源。
+- 现有 **1.26.0.2** APK 已包含 `vanilla`、`vanilla_1.20.0`、`vanilla_1.20.10` 等历史层。**1.20.12.01 项目可直接建造、预览与导出，无需额外旧版资源包**；新版层中的 `copper_bulb`、`pale_oak_planks` 等不会开放给旧版项目。
+- 以项目版本和各层 manifest 的最低版本选择 `vanilla` 层，再合并 `blocks.json` 与 `terrain_texture.json`。同一个实际贴图文件使用相同 URL 和缓存，不按项目版本复制。支持 PNG 与无损 TGA→PNG 转换。像素来自原始资源，不生成替代贴图，不用色块代替方块。
 - 普通方块、原木轴向、楼梯和半砖等有预览支持。箱子、旗帜等特殊实体式渲染模型若未解析完整会明确报告；NBT 与导出功能不受预览限制影响。
 
-`resource_versions` 返回 `recommended` 与资源可用状态；`project_create` 和 `project_context` 返回 `versionInfo`。`resource_search` / `resource_block` 提供 `projectId` 后自动采用项目版本，无需重复填写 `version`，并只合并兼容的已启用 Addon。查询结果返回实际版本。
+`resource_versions` 返回目标 `version`、实际来源 `resourceVersion`、`resourceMode`（exact / shared / missing）、`recommended` 与资源可用状态；`project_create` 和 `project_context` 返回 `versionInfo`。`resource_search` / `resource_block` 提供 `projectId` 后自动采用项目版本，无需重复填写 `version`，并只合并兼容的已启用 Addon。查询结果分别返回目标版本和来源版本。来源相同不改变项目的可用方块、Addon 最低版本检查或导出目标。用户若主动提供了匹配目标版本的独立资源，则优先使用；未提供时自动共享可覆盖目标的分层源。
 
-方块的 `available` 与是否能渲染分开：`true` 表示 ID 在该版本官方目录（或兼容启用的 Addon）中，`false` 表示不在可用目录中，`null` 表示缺资源而无法确认。批量建造、地形、区域复制、结构导入与资产实例化在保存前检查新方块；不可用或无法确认时整体失败。缺少箱子、旗帜等特殊模型贴图不会阻止合法 ID 的使用。已有项目仍可检查、删除问题方块；`project_validate` 返回 `unavailableBlocks` 和 `unknownBlocks`，导出前也检查 ID。此检查不能代替完整游戏状态注册表。
+例如创建 `{name:"旧版小屋",version:"1.20.12.01"}` 后，服务返回 `version:"1.20.12.01"`、`resourceVersion:"1.26.0.2"`、`resourceMode:"shared"`。使用的是现有官方资源的历史层；导出的结构调色板与世界元数据仍采用 1.20.12.01。
+
+方块的 `available` 与是否能渲染分开：`true` 表示 ID 在该版本官方目录（或兼容启用的 Addon）中，`false` 表示不在可用目录中，`null` 表示没有可覆盖目标版本的资源而无法确认。来源的基础 manifest 和版本层决定覆盖范围；缺少历史分层的任意平铺包不会被当成完整旧版目录。批量建造、地形、区域复制、结构导入与资产实例化在保存前检查新方块；不可用或无法确认时整体失败。缺少箱子、旗帜等特殊模型贴图不会阻止合法 ID 的使用。已有项目仍可检查、删除问题方块；`project_validate` 返回 `unavailableBlocks` 和 `unknownBlocks`，导出前也检查 ID。此检查不能代替完整游戏状态注册表。
 
 Mojang / Microsoft 的原版资源不包含在源码、npm 包或 Git 提交中，也不会写入导出世界；用户显式启用的 Addon 文件会随世界打包。请自行提供拥有使用权的官方文件。本项目不是 Mojang 或 Microsoft 官方产品。
 

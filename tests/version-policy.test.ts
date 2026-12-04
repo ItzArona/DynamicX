@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { Service } from '../apps/server/src/service.js';
 import { LATEST_VERSION } from '../apps/server/src/types.js';
 
-async function fixture() {
+async function fixture(withResources=true) {
   process.env.MCBUILD_ENGINE=join(process.cwd(),'target/debug/mcbuild-engine');
   const data=await mkdtemp(join(tmpdir(),'mcbuild-version-policy-'));
-  const service=new Service(process.cwd(),data,19480);
+  const service=new Service(withResources?process.cwd():join(data,'empty-workspace'),data,19480);
   await service.init();
   return {service,data,async close(){service.close();await rm(data,{recursive:true,force:true});}};
 }
@@ -24,27 +24,60 @@ async function registerDictionary(service:Service,data:string,version:string,mod
   await service.call('resource_import',{version,path:root});
 }
 
-test('project creation defaults to latest, preserves explicit old versions, and reports missing resources',async()=>{
+test('project creation keeps target versions while old projects adapt the existing layered official source',async()=>{
   const f=await fixture();try{
-    const s=f.service,latest=await s.call('project_create',{name:'默认版本'});
+    const s=f.service,registryBefore=await readFile(join(f.data,'resources.json'),'utf8');
+    const latest=await s.call('project_create',{name:'默认版本'});
     assert.equal(latest.project.version,LATEST_VERSION);
     assert.equal(latest.versionInfo.recommended,true);
+    assert.equal(latest.versionInfo.resourceVersion,LATEST_VERSION);
+    assert.equal(latest.versionInfo.resourceMode,'exact');
     assert.equal(s.status().recommendedVersion,LATEST_VERSION);
     assert.equal(s.status().versionPolicy,'latest-unless-explicit');
     const versions=(await s.call('resource_versions',{})).result;
     assert.deepEqual(versions.filter((v:any)=>v.recommended).map((v:any)=>v.version),[LATEST_VERSION]);
     const old=await s.call('project_create',{name:'用户指定旧版',version:'1.20.12.01'}),projectId=old.project.id;
     assert.equal(old.project.version,'1.20.12.01');assert.equal(old.versionInfo.recommended,false);
-    assert.equal(old.versionInfo.available,false);
-    const definition=(await s.call('resource_block',{projectId,name:'minecraft:stone'})).result;
-    assert.equal(definition.available,null);assert.equal(definition.version,'1.20.12.01');
-    await assert.rejects(s.call('block_set',{projectId,pos:[0,0,0],block:{name:'minecraft:stone'}}),/1\.20\.12\.01.*resource_import/);
-    assert.equal((await s.store.get(projectId)).blocks.length,0);
-    // Resource availability never becomes an entity authorization gate.
+    assert.equal(old.versionInfo.available,true);assert.equal(old.versionInfo.resourceVersion,LATEST_VERSION);assert.equal(old.versionInfo.resourceMode,'shared');
+    for(const name of ['minecraft:stone','minecraft:cherry_planks']){
+      const definition=(await s.call('resource_block',{projectId,name})).result;
+      assert.equal(definition.available,true);assert.equal(definition.version,'1.20.12.01');
+      assert.equal(definition.resourceVersion,LATEST_VERSION);assert.equal(definition.resourceMode,'shared');assert.equal(Object.keys(definition.faces).length,6);
+    }
+    const search=(await s.call('resource_search',{projectId,q:'cherry_planks'})).result;
+    assert.equal(search.version,'1.20.12.01');assert(search.blocks.some((block:any)=>block.name==='minecraft:cherry_planks'));
+    await s.call('block_batch',{projectId,blocks:[{pos:[0,0,0],name:'minecraft:stone'},{pos:[1,0,0],name:'minecraft:cherry_planks'}]});
+    const preview=await s.preview(await s.store.get(projectId));assert.deepEqual(preview.missing,[]);assert.equal(Object.keys(preview.definitions).length,2);
+    for(const definition of Object.values(preview.definitions))assert.equal(Object.keys(definition.faces).length,6);
+    for(const name of ['minecraft:copper_bulb','minecraft:pale_oak_planks']){
+      assert.equal((await s.call('resource_block',{projectId,name})).result.available,false);
+      assert.equal((await s.call('resource_search',{projectId,q:name.slice('minecraft:'.length)})).result.total,0);
+      await assert.rejects(s.call('block_set',{projectId,pos:[2,0,0],block:{name}}),new RegExp(name));
+      assert.equal((await s.call('resource_block',{projectId:latest.project.id,name})).result.available,true);
+    }
+    assert.equal((await s.store.get(projectId)).blocks.length,2);
     await s.call('entity_add',{projectId,entity:{id:'prompt-authorized',identifier:'minecraft:pig',pos:[0,1,0]}});
     assert.equal((await s.store.get(projectId)).entities.length,1);
-    assert.equal((await s.call('project_context',{projectId})).result.versionInfo.available,false);
+    const context=(await s.call('project_context',{projectId})).result;
+    assert.equal(context.versionInfo.available,true);assert.equal(context.versionInfo.resourceMode,'shared');assert.equal(context.project.version,'1.20.12.01');
+    // Target adaptation must not invent an old source registration or copy resource trees.
+    assert.equal(await readFile(join(f.data,'resources.json'),'utf8'),registryBefore);
+    assert.deepEqual(JSON.parse(registryBefore).map((entry:any)=>entry.version),[LATEST_VERSION]);
+    assert(!(await readdir(f.data)).includes('resources'));
     await assert.rejects(s.call('project_create',{name:'未知版本',version:'1.99.0'}),/参数错误/);
+  }finally{await f.close();}
+});
+
+test('completely absent source resources remain unknown instead of claiming shared support',async()=>{
+  const f=await fixture(false);try{
+    const s=f.service,old=await s.call('project_create',{name:'无资源旧版',version:'1.20.12.01'}),projectId=old.project.id;
+    assert.equal(old.versionInfo.available,false);assert.equal(old.versionInfo.resourceMode,'missing');assert.equal(old.versionInfo.resourceVersion,null);
+    const definition=(await s.call('resource_block',{projectId,name:'minecraft:stone'})).result;
+    assert.equal(definition.available,null);assert.equal(definition.version,'1.20.12.01');assert.deepEqual(definition.faces,{});
+    await assert.rejects(s.call('block_set',{projectId,pos:[0,0,0],block:{name:'minecraft:stone'}}),/resource_import/);
+    assert.equal((await s.store.get(projectId)).blocks.length,0);
+    await s.call('entity_add',{projectId,entity:{id:'prompt-authorized',identifier:'minecraft:pig',pos:[0,1,0]}});
+    assert.equal((await s.store.get(projectId)).entities.length,1);
   }finally{await f.close();}
 });
 

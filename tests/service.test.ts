@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Service } from '../apps/server/src/service.js';
 import { createHttp } from '../apps/server/src/http.js';
-import { Resources } from '../apps/server/src/resources.js';
 import { unzipSync } from 'fflate';
 
 async function fixture(){process.env.MCBUILD_ENGINE=join(process.cwd(),'target/debug/mcbuild-engine');const dir=await mkdtemp(join(tmpdir(),'mcbuild-test-'));const service=new Service(process.cwd(),dir,19473);await service.init();return {service,dir,close:async()=>{service.close();await rm(dir,{recursive:true,force:true});}};}
@@ -62,10 +61,23 @@ test('HTTP rejects foreign sites and mutations without session token',{timeout:1
  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await f.close();}
 });
 
-test('official texture bytes match the supplied resource, missing version stays unavailable',{timeout:120000},async()=>{
+test('official bytes match exact and shared source layers without texture copies',{timeout:120000},async()=>{
  const f=await fixture();try{const r=f.service.resources;assert(r.versions().find(x=>x.version==='1.26.0.2')!.available);
   const d=await r.definition('1.26.0.2','minecraft:stone');assert.equal(Object.keys(d.faces).length,6);
   const texture=await r.texture('1.26.0.2','textures/blocks/stone');const original=await readFile('MinecraftBE-Resources/resource_packs/vanilla_1.21.90/textures/blocks/stone.png');assert.deepEqual(texture,original);
+  const old=await r.definition('1.20.12.01','minecraft:stone');assert.equal(old.available,true);assert.equal(Object.keys(old.faces).length,6);
+  assert.equal(old.resourceMode,'shared');assert.equal(old.resourceVersion,'1.26.0.2');
+  const oldBytes=await r.texture('1.20.12.01','textures/blocks/stone');
+  assert.deepEqual(oldBytes,await readFile('MinecraftBE-Resources/resource_packs/vanilla/textures/blocks/stone.png'));
+  for(const definition of [d,old]){
+    const url=definition.faces.up!,parts=url.slice('/api/textures/'.length).split('/'),sourceVersion=parts.shift()!,layerPath=parts.join('/');
+    assert.equal(sourceVersion,'1.26.0.2');assert.match(layerPath,/^vanilla(?:_[\d.]+)?\/textures\/blocks\/stone\.png$/);
+    assert.deepEqual(await r.texture(sourceVersion,layerPath),await readFile(join('MinecraftBE-Resources/resource_packs',layerPath)));
+  }
+  // The old target selects the original cherry layer from the same source installation.
+  const oldCherry=await r.definition('1.20.12.01','minecraft:cherry_planks');
+  assert.match(oldCherry.faces.up!,/^\/api\/textures\/1\.26\.0\.2\/vanilla_1\.20\.0\//);
+  assert.equal((await r.availability('1.20.12.01','minecraft:copper_bulb')).available,false);
   await assert.rejects(r.texture('1.26.0.2','../../package.json'));
   const absent=await r.definition('1.26.0.2','minecraft:nonexistent_block');assert(absent.warning);assert.deepEqual(absent.faces,{});
   // Official blocks.json still spells some renderer keys in camelCase (e.g. seaLantern).

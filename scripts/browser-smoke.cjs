@@ -21,7 +21,23 @@ function existing(name){try{return require(name);}catch{const root=execFileSync(
  ownedAssets.push((await call('asset_library',{action:'save',scope:'global',projectId,name:'公共立面模块',description:'通过 MCP 在其他项目复用',from:source?[-3,1,-9]:[0,0,0],to:source?[3,10,-8]:[3,8,0],tags:['公共构件']})).result.asset);
  ref=(await call('reference_image',{action:'add',projectId,name:'官方石材纹理参考',path:path.resolve('MinecraftBE-Resources/resource_packs/vanilla/textures/blocks/stone.png')})).result.reference;
  second=(await call('project_create',{name:'并行项目 · 预览验收',version:'1.20.12.01'})).project.id;
- // Keep the explicit older-version project empty: its official resources may be absent.
+ const oldResources=serviceStatus.versions.find(v=>v.version==='1.20.12.01');
+ assert.equal(oldResources?.available,true,'Older projects should adapt the existing official resource layers');
+ assert(['shared','exact'].includes(oldResources.resourceMode));
+ assert(oldResources.resourceVersion);
+ await call('block_batch',{projectId:second,blocks:[{pos:[0,0,0],name:'minecraft:stone',states:{}},{pos:[1,0,0],name:'minecraft:cherry_planks',states:{}}]});
+ for(const name of ['minecraft:stone','minecraft:cherry_planks']){
+  const definition=(await call('resource_block',{projectId:second,name})).result;
+  assert.equal(definition.available,true,name+' must be available for the older project');
+  assert.equal(Object.keys(definition.faces).length,6,name+' needs real official surface textures');
+  assert.equal(definition.resourceVersion,oldResources.resourceVersion);
+  assert(Object.values(definition.faces).every(url=>url.startsWith('/api/textures/'+oldResources.resourceVersion+'/vanilla')));
+ }
+ const unavailable=(await call('resource_block',{projectId:second,name:'minecraft:copper_bulb'})).result;
+ assert.equal(unavailable.available,false,'Newer blocks must not become available through shared resources');
+ await assert.rejects(()=>call('block_set',{projectId:second,pos:[2,0,0],block:{name:'minecraft:copper_bulb'}}),/copper_bulb|1\.20|版本|不可用/);
+ const olderPreview=await(await fetch(base+'/api/preview/'+second)).json();
+ assert.equal(olderPreview.project.version,'1.20.12.01');assert.equal(olderPreview.project.blocks.length,2);assert.deepEqual(olderPreview.missing,[]);
  const amv=existing('amv-playwright');browser=await amv.launch(null,{headless:true,singleProcess:true});
  const dir=path.resolve('.mcbuild/qa');fs.mkdirSync(dir,{recursive:true});
  const errors=[],requests=[];let markerId;
@@ -68,7 +84,15 @@ function existing(name){try{return require(name);}catch{const root=execFileSync(
   await projectSelector.click();const secondIndex=await page.getByRole('option').allTextContents().then(labels=>labels.findIndex(label=>label.includes('并行项目 · 预览验收')));assert(secondIndex>=0);await page.keyboard.press('Home');for(let index=0;index<secondIndex;index++)await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');
   await page.waitForFunction(id=>new URL(location.href).searchParams.get('project')===id,second);await awaitVersion(page,'1.20.12.01');
   assert((await versionBox.innerText()).includes('保留项目指定版本'));assert.equal(await versionBox.locator('.version-recommended').count(),0);
-  const oldAvailable=serviceStatus.versions.find(v=>v.version==='1.20.12.01').available;assert.equal(await versionBox.getAttribute('data-resources'),oldAvailable?'ready':'missing');if(!oldAvailable)assert((await versionBox.innerText()).includes('官方资源缺失'));
+  assert.equal(await versionBox.getAttribute('data-resources'),'ready');
+  assert.equal(await versionBox.getAttribute('data-resource-mode'),oldResources.resourceMode);
+  assert.equal(await versionBox.getAttribute('data-resource-version'),oldResources.resourceVersion);
+  if(oldResources.resourceMode==='shared'){assert((await versionBox.innerText()).includes('共享官方资源 '+oldResources.resourceVersion));assert((await versionBox.innerText()).includes('按项目版本适配'));}
+  else assert((await versionBox.innerText()).includes('官方资源 '+oldResources.resourceVersion));
+  await page.waitForFunction(()=>!document.querySelector('.loading-pill')&&Array.from(document.querySelectorAll('.preview-status>span')).some(element=>/2 个表面方块/.test(element.textContent||'')),{timeout:60000});
+  assert.equal(await page.locator('.texture-warning').count(),0);
+  assert(requests.some(request=>request.url.includes('/api/textures/'+oldResources.resourceVersion+'/vanilla/')&&request.status===200),'Older project must load official texture bytes from the resolved source layer');
+  await page.screenshot({path:path.join(dir,'desktop-shared-resources.png'),fullPage:true});
   await projectSelector.click();await page.locator('.select-option[data-value="'+projectId+'"]').click();
   await page.waitForFunction(id=>new URL(location.href).searchParams.get('project')===id,projectId);await awaitVersion(page,recommendedVersion);await page.waitForTimeout(500);
   await page.screenshot({path:path.join(dir,'desktop-review.png'),fullPage:true});
@@ -83,7 +107,7 @@ function existing(name){try{return require(name);}catch{const root=execFileSync(
   assert.equal(await page.locator('.sidebar-shell').evaluate(el=>getComputedStyle(el).transitionDuration),'0s');assert.equal(await page.locator('.section-expander').first().evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
   await page.getByRole('combobox',{name:'当前项目',exact:true}).click();assert.equal(await page.getByRole('listbox').evaluate(el=>getComputedStyle(el).animationName),'none');assert.equal(await page.getByRole('listbox').evaluate(el=>getComputedStyle(el).transitionDuration),'0s');await page.keyboard.press('Escape');await page.getByRole('button',{name:'关闭项目侧栏',exact:true}).click();
   assert(requests.length>0);assert(requests.every(r=>r.status===200));assert.deepEqual(errors,[]);
-  fs.writeFileSync(path.join(dir,'browser-report.json'),JSON.stringify({passed:true,projectId,recommendedVersion,keyboardChecks:true,reducedMotionChecks:true,errors,textureRequests:requests.length,screenshots:['desktop.png','desktop-review.png','desktop-clean.png','mobile.png','mobile-sidebar.png'],renderer:await page.locator('.fallback-caption').textContent().catch(()=> 'webgl')},null,2));
+  fs.writeFileSync(path.join(dir,'browser-report.json'),JSON.stringify({passed:true,projectId,recommendedVersion,keyboardChecks:true,reducedMotionChecks:true,errors,textureRequests:requests.length,oldProjectResourceMode:oldResources.resourceMode,oldProjectResourceVersion:oldResources.resourceVersion,versionBlockChecks:true,screenshots:['desktop.png','desktop-shared-resources.png','desktop-review.png','desktop-clean.png','mobile.png','mobile-sidebar.png'],renderer:await page.locator('.fallback-caption').textContent().catch(()=> 'webgl')},null,2));
   console.log(JSON.stringify({passed:true,projectId,recommendedVersion,keyboardChecks:true,reducedMotionChecks:true,errors,textureRequests:requests.length,screenshots:dir},null,2));
  }finally{
   const cleanupErrors=[];

@@ -24,7 +24,7 @@ export class Service extends EventEmitter {
   engineReady=false;
   constructor(readonly root:string,readonly data:string,readonly port:number){super();this.engine=new Engine(root);this.store=new ProjectStore(data);this.resources=new Resources(root,data);this.collaboration=new CollaborationData(data,this.engine);this.addons=new Addons(data);}
   async init(){await this.store.init();await this.resources.init();await this.collaboration.init();await this.addons.init();try{await this.engine.call('ping');this.engineReady=true;}catch(e){process.stderr.write((e as Error).message+'\n');}}
-  status(projectId?:string){return {name:'mcbuild-mcp',version:'0.1.0',root:this.root,engineReady:this.engineReady,recommendedVersion:LATEST_VERSION,versionPolicy:'latest-unless-explicit',versions:this.resources.versions(),resources:this.resources.versions(),tools:catalog.map(({name,description,group,readOnly})=>({name,description,group,readOnly})),entityPolicy:{mode:'prompt',warning:'使用实体前，LLM 必须在对话中获得用户明确授权。无技术门禁。'},limits:{maxBlocks:1_000_000,maxVolume:4_000_000,maxHistory:20},dryRun:{fidelity:'subset',authoritative:false}};}
+  status(projectId?:string){return {name:'mcbuild-mcp',version:'0.1.0',root:this.root,engineReady:this.engineReady,recommendedVersion:LATEST_VERSION,versionPolicy:'latest-unless-explicit',versions:this.resources.versions(),resources:this.resources.sources(),tools:catalog.map(({name,description,group,readOnly})=>({name,description,group,readOnly})),entityPolicy:{mode:'prompt',warning:'使用实体前，LLM 必须在对话中获得用户明确授权。无技术门禁。'},limits:{maxBlocks:1_000_000,maxVolume:4_000_000,maxHistory:20},dryRun:{fidelity:'subset',authoritative:false}};}
   call(name:string,args:unknown):Promise<any>{const action=()=>this.dispatch(name,args);const result=this.queue.then(action,action);this.queue=result.catch(()=>{});return result;}
   private async dispatch(name:string,input:unknown){
     const tool=toolsByName.get(name);if(!tool)throw new Error('未知工具 '+name);
@@ -94,7 +94,7 @@ export class Service extends EventEmitter {
     if(name==='project_validate'){
       const result=(await this.engine.call(name,project,{})).result;
       const {missing}=await this.preview(project),availability=await this.checkNames(project,project.blocks.map(block=>block.name));
-      return {result:{...result,structuralValid:result.valid,valid:result.valid&&availability.unavailableBlocks.length===0&&availability.unknownBlocks.length===0,...availability,version:project.version,missingTextures:missing,resourceAvailable:this.versionInfo(project)?.available,versionValidation:'按目标版本官方方块目录与兼容的已启用 Addon 检查 ID；材质目录不是完整方块状态注册表，状态与游戏行为仍需目标版本 Minecraft 验收。'}};
+      return {result:{...result,structuralValid:result.valid,valid:result.valid&&availability.unavailableBlocks.length===0&&availability.unknownBlocks.length===0,...availability,version:project.version,missingTextures:missing,resourceAvailable:this.versionInfo(project)?.available,versionValidation:'按项目版本从共享官方资源选择 vanilla 版本层，并结合兼容的已启用 Addon 检查 ID；材质目录不是完整方块状态注册表，状态与游戏行为仍需目标版本 Minecraft 验收。'}};
     }
     if(tool.readOnly)return {result:(await this.engine.call(name,project,args)).result};
     return this.edit(project,name,args);
@@ -121,7 +121,7 @@ export class Service extends EventEmitter {
   }
   private async assertNamesAvailable(project:Project,names:Iterable<string>){
     const {unavailableBlocks,unknownBlocks}=await this.checkNames(project,names),failures=[...unavailableBlocks,...unknownBlocks];
-    if(failures.length)throw new Error(`项目 ${project.version} 的方块不可用或尚无法确认：${failures.slice(0,12).map(b=>`${b.name} (${b.reason||'不在目标版本的可用目录中'})`).join('；')}${failures.length>12?`；另有 ${failures.length-12} 种`:''}。先用 resource_search {projectId} 查询可用方块；缺资源时用 resource_import 导入对应版本。`);
+    if(failures.length)throw new Error(`项目 ${project.version} 的方块不可用或尚无法确认：${failures.slice(0,12).map(b=>`${b.name} (${b.reason||'不在目标版本的可用目录中'})`).join('；')}${failures.length>12?`；另有 ${failures.length-12} 种`:''}。先用 resource_search {projectId} 查询可用方块；资源不足时用 resource_import 导入可覆盖目标版本的官方资源（可共享新版中的 vanilla 版本层）。`);
   }
   private async assertNewBlocksAvailable(before:Project,after:Project){
     const previous=new Map<string,string>();for(const block of before.blocks)previous.set(keyOf(block.pos),block.name);
@@ -146,8 +146,8 @@ export class Service extends EventEmitter {
   async searchResources(version:string,q:string,offset:number,limit:number,projectId?:string){
     if(!projectId)return this.resources.search(version,q,offset,limit);
     const p=await this.store.get(projectId),custom=await this.addons.search(p,q);
-    let base;try{base=await this.resources.search(p.version,q,Math.max(0,offset-custom.length),limit,new Set(custom.map(block=>block.name)));}catch(e){if(!custom.length)throw e;return {version:p.version,blocks:custom.slice(offset,offset+limit),total:custom.length,offset,limit,warning:(e as Error).message};}
-    return {version:p.version,blocks:[...custom.slice(offset,offset+limit),...base.blocks].slice(0,limit),total:base.total+custom.length,offset,limit};
+    let base;try{base=await this.resources.search(p.version,q,Math.max(0,offset-custom.length),limit,new Set(custom.map(block=>block.name)));}catch(e){if(!custom.length)throw e;return {version:p.version,resourceVersion:null,resourceMode:'missing',blocks:custom.slice(offset,offset+limit),total:custom.length,offset,limit,warning:(e as Error).message};}
+    return {version:p.version,resourceVersion:base.resourceVersion,resourceMode:base.resourceMode,blocks:[...custom.slice(offset,offset+limit),...base.blocks].slice(0,limit),total:base.total+custom.length,offset,limit};
   }
   async download(id:string){if(!/^[a-f0-9-]{36}$/.test(id))throw new Error('文件 ID 非法');const meta=JSON.parse(await readFile(join(this.data,'exports',id+'.json'),'utf8'));return {filename:meta.filename,bytes:await readFile(join(this.data,'exports',id+'.'+meta.extension))};}
   close(){this.engine.close();}

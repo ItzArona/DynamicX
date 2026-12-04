@@ -21,7 +21,16 @@ test('real MCP stdio handshake lists 55 tools and edits a persistent project',{t
     const createdData=created.structuredContent as any,projectId=createdData.result.projectId;assert(projectId);
     assert.equal(createdData.result.version,'1.26.0.2');assert.equal(createdData.result.versionInfo.recommended,true);
     const old=await client.callTool({name:'project_create',arguments:{name:'MCP指定旧版',version:'1.20.12.01'}});assert(!old.isError);
-    assert.equal((old.structuredContent as any).result.version,'1.20.12.01');
+    const oldData=(old.structuredContent as any).result,oldId=oldData.projectId;
+    assert.equal(oldData.version,'1.20.12.01');assert.equal(oldData.versionInfo.available,true);assert.equal(oldData.versionInfo.resourceVersion,'1.26.0.2');assert.equal(oldData.versionInfo.resourceMode,'shared');
+    const oldSearch=await client.callTool({name:'resource_search',arguments:{projectId:oldId,q:'cherry_planks'}});assert(!oldSearch.isError,JSON.stringify(oldSearch));
+    assert.equal((oldSearch.structuredContent as any).result.version,'1.20.12.01');assert((oldSearch.structuredContent as any).result.blocks.some((b:any)=>b.name==='minecraft:cherry_planks'));
+    const oldEdit=await client.callTool({name:'block_batch',arguments:{projectId:oldId,blocks:[{pos:[0,0,0],name:'minecraft:stone'},{pos:[1,0,0],name:'minecraft:cherry_planks'}]}});assert(!oldEdit.isError,JSON.stringify(oldEdit));
+    const oldPreview=await client.callTool({name:'project_preview',arguments:{projectId:oldId}});assert(!oldPreview.isError,JSON.stringify(oldPreview));assert.deepEqual((oldPreview.structuredContent as any).result.missing,[]);
+    const modernDenied=await client.callTool({name:'block_set',arguments:{projectId:oldId,pos:[2,0,0],block:{name:'minecraft:copper_bulb'}}});assert.equal(modernDenied.isError,true);
+    const oldStats=await client.callTool({name:'project_stats',arguments:{projectId:oldId}});assert.equal((oldStats.structuredContent as any).result.blockCount,2);
+    const oldExport=await client.callTool({name:'export_structure',arguments:{projectId:oldId}});assert(!oldExport.isError,JSON.stringify(oldExport));
+    assert.deepEqual(JSON.parse(await readFile(join(data,'resources.json'),'utf8')).map((entry:any)=>entry.version),['1.26.0.2']);
     const edit=await client.callTool({name:'shape_box',arguments:{projectId,from:[0,0,0],to:[4,4,4],hollow:true,block:{name:'minecraft:stone'}}});assert(!edit.isError,JSON.stringify(edit));
     const stats=await client.callTool({name:'project_stats',arguments:{projectId}});assert.equal((stats.structuredContent as any).result.blockCount,98);
     const denied=await client.callTool({name:'entity_add',arguments:{projectId,entity:{id:'test',identifier:'minecraft:pig',pos:[1,1,1]}}});assert(!denied.isError);assert((denied.structuredContent as any).entityWarning);

@@ -16,8 +16,10 @@ GET /api/addons/:id → `{addons}`，每个包含 enabled / warnings；已启用
 GET /api/references/:id → `{references}`；POST 同路由接受 `{name,base64,mime}` 参考图；GET /api/reference-image/:id 取图。
 GET /api/textures/:version/* 是官方材质；/api/addon-textures/:id/:pack/* 是已导入 Addon 材质。
 
-方块预览定义 `{name,faces,faceTints?,source,geometry?,transparent?,warning?}`，key=`name+'|'+JSON.stringify(sorted states)`。缺失/不支持材质必须显式报告并跳过，不能使用自绘或色块替代。TGA 无损转换为 PNG。可选 faceTints 仅来自资源包本身。
+方块预览定义 `{name,version,available,resourceVersion?,resourceMode?,faces,faceTints?,source,geometry?,transparent?,warning?}`，key=`name+'|'+JSON.stringify(sorted states)`。缺失/不支持材质必须显式报告并跳过，不能使用自绘或色块替代。TGA 无损转换为 PNG。可选 faceTints 仅来自资源包本身。
 
 .mcstructure 使用格式版本 1 小端 NBT；结构坐标与 world origin 处理遵循 Bedrock 规则。默认将内部空位导出为空气，可 includeAir:false 使用结构空位。第二层流体不支持时拒绝导入。
 
 .mcworld 含原生 LevelDB WAL / MANIFEST / CURRENT、v9 子区块、level.dat 和启用的 Addons。调色板 schema version 独立于游戏版本。官方运行时兼容性需要目标游戏验收。
+
+项目 `version` 是建造与导出的目标，`resourceVersion` 是实际官方源包版本，`resourceMode` 为 exact / shared / missing。GET /api/status 的 versions 是目标版本适配状态，resources 是实际注册的来源列表；一个来源可覆盖多个目标。资源查询提供 projectId 后始终采用项目版本。素材 URL `/api/textures/<sourceVersion>/<vanilla_layer>/textures/...png` 直接标识共享文件，旧式 `/api/textures/<targetVersion>/textures/...` 仍按目标层解析。
