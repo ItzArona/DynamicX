@@ -1,0 +1,790 @@
+import { randomUUID } from "node:crypto";
+import { RehearsalRecorder } from "./recording.js";
+import { MOCK_PROFILE, resolveMockProfile } from "./profiles.js";
+import { RehearsalStorage } from "./storage.js";
+import {
+  RehearsalError,
+  cloneJson,
+  deepFreeze,
+  jsonBytes,
+  normalizeLimits,
+  sha256,
+  truncateUtf8,
+  validateRunId,
+  validateStartRequest,
+} from "./validation.js";
+import { createMockRunner } from "./mock-runner.js";
+import type {
+  FixedInput,
+  ListOptions,
+  ListResult,
+  OpenOptions,
+  ProtocolEvent,
+  ReadEventOptions,
+  ReadEventResult,
+  ReadLogsOptions,
+  ReadLogsResult,
+  RehearsalLimits,
+  RunRequest,
+  RunSummary,
+  RunnerContext,
+  TerminalStatus,
+} from "./types.js";
+
+type ManagedRun = {
+  summary: RunSummary;
+  input?: FixedInput;
+  controller?: AbortController;
+  recorder?: RehearsalRecorder;
+  tail: Promise<void>;
+  pending: number;
+  accepting: boolean;
+  stop?: (error: Error) => void;
+  shutdownReason?: "cancelled" | "interrupted";
+  finished?: Promise<void>;
+  logs: { at: string; text: string }[];
+};
+const terminal = new Set(["completed", "failed", "cancelled", "interrupted"]);
+const allowed: Record<string, string[]> = {
+  queued: ["preparing"],
+  preparing: ["starting"],
+  starting: ["loading"],
+  loading: ["running"],
+  running: ["collecting"],
+  collecting: ["completed"],
+};
+
+export class RehearsalManager {
+  readonly profiles = Object.freeze([MOCK_PROFILE]);
+  private runs = new Map<string, ManagedRun>();
+  private queue: string[] = [];
+  private active?: ManagedRun;
+  private startTail: Promise<void> = Promise.resolve();
+  private closed = false;
+  private shutdownPersisted = false;
+  private closePromise?: Promise<void>;
+
+  private constructor(
+    private storage: RehearsalStorage,
+    private runRunner: (context: RunnerContext) => Promise<void>,
+    private limits: RehearsalLimits
+  ) {}
+
+  static async open(options: OpenOptions): Promise<RehearsalManager> {
+    if (!options || typeof options !== "object" || Array.isArray(options))
+      throw new RehearsalError(
+        "invalid_request",
+        "Manager options are required"
+      );
+    for (const key of Object.keys(options))
+      if (!["dataRoot", "runner", "limits"].includes(key))
+        throw new RehearsalError(
+          "invalid_request",
+          `Unknown manager option: ${key}`
+        );
+    const limits = normalizeLimits(options.limits);
+    const runner = options.runner ?? createMockRunner();
+    resolveMockProfile("mock-v1", runner?.kind);
+    if (!runner || typeof runner.run !== "function")
+      throw new RehearsalError(
+        "runner_mismatch",
+        "A mock runner with a run function is required"
+      );
+    for (const key of Object.keys(runner))
+      if (!["kind", "run"].includes(key))
+        throw new RehearsalError(
+          "runner_mismatch",
+          "Runner cannot override engine provenance or capabilities"
+        );
+    const runRunner = runner.run.bind(runner);
+    const storage = await RehearsalStorage.open(options.dataRoot, limits);
+    const manager = new RehearsalManager(storage, runRunner, limits);
+    try {
+      await manager.recover();
+      return manager;
+    } catch (error) {
+      await storage.releaseLock();
+      throw error;
+    }
+  }
+
+  private async recover(): Promise<void> {
+    for (const runId of await this.storage.listRunIds()) {
+      const summary = await this.storage.readTask(runId);
+      this.validateStoredSummary(summary, runId);
+      if (!terminal.has(summary.executionStatus)) {
+        summary.executionStatus = "interrupted";
+        summary.updatedAt = new Date().toISOString();
+        this.incomplete(summary, "process-restarted");
+        await this.storage.writeTask(summary);
+      }
+      this.runs.set(runId, {
+        summary,
+        tail: Promise.resolve(),
+        pending: 0,
+        accepting: false,
+        logs: [],
+      });
+    }
+  }
+
+  private validateStoredSummary(summary: RunSummary, runId: string): void {
+    if (
+      !summary ||
+      summary.schemaVersion !== 1 ||
+      summary.runId !== runId ||
+      (!terminal.has(summary.executionStatus) &&
+        !Object.hasOwn(allowed, summary.executionStatus)) ||
+      JSON.stringify(summary.engineProvenance) !==
+        JSON.stringify(MOCK_PROFILE) ||
+      summary.profileId !== MOCK_PROFILE.id ||
+      !/^[a-f0-9]{64}$/.test(summary.inputHash) ||
+      !summary.recording ||
+      !summary.diagnostics ||
+      !summary.observationCompleteness ||
+      !Array.isArray(summary.observationCompleteness.reasons) ||
+      !["not-evaluated", "inconclusive"].includes(summary.verdict)
+    )
+      throw new RehearsalError(
+        "storage",
+        `Invalid persisted task or provenance: ${runId}`
+      );
+    for (const value of Object.values(summary.recording))
+      if (!Number.isSafeInteger(value) || value < 0)
+        throw new RehearsalError(
+          "storage",
+          "Invalid persisted recording counters"
+        );
+    if (
+      summary.recording.eventCount > this.limits.maxEvents ||
+      summary.recording.storedBytes > this.limits.maxRecordingBytes
+    )
+      throw new RehearsalError(
+        "storage",
+        "Persisted recording exceeds configured limits"
+      );
+  }
+
+  private assertOpen(): void {
+    if (this.closed)
+      throw new RehearsalError("manager_closed", "Rehearsal manager is closed");
+  }
+  private getRun(runId: string): ManagedRun {
+    validateRunId(runId);
+    const run = this.runs.get(runId);
+    if (!run)
+      throw new RehearsalError(
+        "not_found",
+        `Rehearsal run not found: ${runId}`
+      );
+    return run;
+  }
+  private incomplete(summary: RunSummary, reason: string): void {
+    summary.observationCompleteness.status = "incomplete";
+    summary.observationCompleteness.reasons = [
+      ...new Set([...summary.observationCompleteness.reasons, reason]),
+    ];
+    summary.verdict = "inconclusive";
+  }
+  private errorText(error: unknown): string {
+    return truncateUtf8(
+      error instanceof Error ? error.message : String(error),
+      2048
+    );
+  }
+
+  // Only small state/record/log operations enter this queue; it never awaits runner.run().
+  private enqueue<T>(run: ManagedRun, action: () => Promise<T>): Promise<T> {
+    const result = run.tail.then(action);
+    run.tail = result.then(
+      () => undefined,
+      () => undefined
+    );
+    result.catch(() => undefined);
+    return result;
+  }
+
+  private async persist(run: ManagedRun): Promise<void> {
+    run.summary.updatedAt = new Date().toISOString();
+    try {
+      await this.storage.writeTask(run.summary);
+    } catch (error) {
+      run.summary.persistence = "failed";
+      throw new RehearsalError(
+        "storage",
+        `Task persistence failed: ${this.errorText(error)}`
+      );
+    }
+  }
+
+  private async fail(
+    run: ManagedRun,
+    error: unknown,
+    reason: string
+  ): Promise<void> {
+    if (terminal.has(run.summary.executionStatus)) return;
+    run.accepting = false;
+    run.controller?.abort();
+    run.recorder?.close();
+    run.summary.executionStatus = run.shutdownReason ?? "failed";
+    if (!run.shutdownReason) run.summary.error = this.errorText(error);
+    this.incomplete(
+      run.summary,
+      run.shutdownReason === "cancelled"
+        ? "run-cancelled"
+        : run.shutdownReason === "interrupted"
+        ? "manager-closed"
+        : reason
+    );
+    run.stop?.(
+      new RehearsalError(
+        "run_failed",
+        run.summary.error ?? "Run is no longer active"
+      )
+    );
+    await this.persist(run).catch(() => undefined);
+  }
+
+  private phase(
+    run: ManagedRun,
+    next: "preparing" | "starting" | "loading" | "running" | "collecting"
+  ): Promise<void> {
+    return this.enqueue(run, async () => {
+      if (!run.accepting || terminal.has(run.summary.executionStatus))
+        throw new RehearsalError("run_closed", "Run is no longer active");
+      try {
+        if (!allowed[run.summary.executionStatus]?.includes(next))
+          throw new RehearsalError(
+            "invalid_state",
+            `Invalid rehearsal state transition ${run.summary.executionStatus} -> ${next}`
+          );
+        run.summary.executionStatus = next;
+        await this.persist(run);
+      } catch (error) {
+        await this.fail(run, error, "state-or-persistence-failed");
+        throw error;
+      }
+    });
+  }
+
+  async start(request: RunRequest): Promise<RunSummary> {
+    // Snapshot before the first await, including the outer request's enumerable properties.
+    this.assertOpen();
+    const copy = cloneJson(request) as unknown as RunRequest;
+    for (const key of Object.keys(copy))
+      if (
+        ![
+          "profileId",
+          "projectId",
+          "expectedUpdatedAt",
+          "projectSnapshot",
+          "candidateOperations",
+          "scenario",
+        ].includes(key)
+      )
+        throw new RehearsalError(
+          "invalid_request",
+          `Unknown run request field: ${key}`
+        );
+    const profile = resolveMockProfile(copy.profileId, "mock");
+    const { input } = validateStartRequest(copy, profile.id, this.limits);
+    const fixedInput = input as FixedInput;
+    const creation = this.startTail.then(async () => {
+      this.assertOpen();
+      const queued = [...this.runs.values()].filter(
+        (run) => run.summary.executionStatus === "queued"
+      ).length;
+      if (queued >= this.limits.maxQueuedRuns)
+        throw new RehearsalError("queue_full", "Rehearsal queue is full");
+      if (this.runs.size >= this.limits.maxRuns)
+        throw new RehearsalError("run_limit", "Rehearsal run limit reached");
+      const now = new Date().toISOString(),
+        runId = randomUUID();
+      const summary: RunSummary = {
+        schemaVersion: 1,
+        runId,
+        profileId: profile.id,
+        projectId: input.projectId,
+        createdAt: now,
+        updatedAt: now,
+        executionStatus: "queued",
+        verdict: "not-evaluated",
+        observationCompleteness: {
+          status: "pending",
+          scope: "mock-metadata",
+          reasons: [],
+        },
+        engineProvenance: profile,
+        inputHash: input.inputHash,
+        recording: {
+          eventCount: 0,
+          droppedEvents: 0,
+          storedBytes: 0,
+          lastSequence: 0,
+        },
+        diagnostics: { entries: 0, bytes: 0, truncated: false },
+        persistence: "saved",
+      };
+      await this.storage.createRun(summary, fixedInput);
+      const run: ManagedRun = {
+        summary,
+        input: fixedInput,
+        tail: Promise.resolve(),
+        pending: 0,
+        accepting: true,
+        logs: [],
+      };
+      run.recorder = new RehearsalRecorder(this.storage, summary, this.limits);
+      this.runs.set(runId, run);
+      this.queue.push(runId);
+      const result = structuredClone(summary);
+      setImmediate(() => this.drain());
+      return result;
+    });
+    this.startTail = creation.then(
+      () => undefined,
+      () => undefined
+    );
+    return creation;
+  }
+
+  private drain(): void {
+    if (this.closed || this.active) return;
+    while (this.queue.length) {
+      const run = this.runs.get(this.queue.shift()!);
+      if (!run || run.summary.executionStatus !== "queued") continue;
+      this.active = run;
+      run.finished = this.execute(run).finally(() => {
+        if (this.active === run) this.active = undefined;
+        if (this.closed) void this.releaseWhenIdle();
+        else setImmediate(() => this.drain());
+      });
+      run.finished.catch(() => undefined);
+      return;
+    }
+  }
+
+  private contextCall<T>(
+    run: ManagedRun,
+    action: () => Promise<T>
+  ): Promise<T> {
+    if (
+      !run.accepting ||
+      this.closed ||
+      terminal.has(run.summary.executionStatus)
+    ) {
+      const rejected = Promise.reject<T>(
+        new RehearsalError("run_closed", "Run is no longer active")
+      );
+      rejected.catch(() => undefined);
+      return rejected;
+    }
+    if (run.pending >= this.limits.maxPendingWrites) {
+      run.accepting = false;
+      const error = new RehearsalError(
+        "pending_limit",
+        "Runner exceeded the bounded pending-write queue; await context operations"
+      );
+      return this.enqueue(run, async () => {
+        await this.fail(run, error, "pending-write-overflow");
+        throw error;
+      });
+    }
+    run.pending++;
+    const result = this.enqueue(run, async () => {
+      if (!run.accepting || terminal.has(run.summary.executionStatus))
+        throw new RehearsalError("run_closed", "Run is no longer active");
+      try {
+        return await action();
+      } catch (error) {
+        await this.fail(run, error, "protocol-or-recording-failed");
+        throw error;
+      }
+    });
+    const counted = result.finally(() => {
+      run.pending--;
+    });
+    counted.catch(() => undefined);
+    return counted;
+  }
+
+  private async execute(run: ManagedRun): Promise<void> {
+    const controller = new AbortController();
+    run.controller = controller;
+    let work: Promise<void> | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await this.phase(run, "preparing");
+      await this.phase(run, "starting");
+      const context: RunnerContext = Object.freeze({
+        runId: run.summary.runId,
+        input: run.input!,
+        profile: MOCK_PROFILE,
+        signal: controller.signal,
+        phase: (next: "loading" | "running" | "collecting") => {
+          if (!["loading", "running", "collecting"].includes(next))
+            return this.contextCall(run, async () => {
+              throw new RehearsalError("invalid_state", "Invalid runner phase");
+            });
+          return this.contextCall(run, async () => {
+            if (!allowed[run.summary.executionStatus]?.includes(next))
+              throw new RehearsalError(
+                "invalid_state",
+                `Invalid runner phase ${run.summary.executionStatus} -> ${next}`
+              );
+            run.summary.executionStatus = next;
+            await this.persist(run);
+          });
+        },
+        emit: (event: ProtocolEvent) => {
+          let snapshot: ProtocolEvent;
+          try {
+            if (
+              !run.accepting ||
+              this.closed ||
+              run.pending >= this.limits.maxPendingWrites
+            )
+              return this.contextCall(run, async () => {
+                throw new RehearsalError(
+                  "run_closed",
+                  "Run is no longer active"
+                );
+              });
+            snapshot = deepFreeze(cloneJson(event)) as unknown as ProtocolEvent;
+          } catch (error) {
+            return this.contextCall(run, async () => {
+              throw error;
+            });
+          }
+          return this.contextCall(run, async () => {
+            if (
+              !["running", "collecting"].includes(run.summary.executionStatus)
+            )
+              throw new RehearsalError(
+                "invalid_state",
+                "Records require running or collecting phase"
+              );
+            if (
+              snapshot.phase === "final" &&
+              run.summary.executionStatus !== "collecting"
+            )
+              throw new RehearsalError(
+                "invalid_state",
+                "Final records require collecting phase"
+              );
+            const result = await run.recorder!.emit(snapshot);
+            await this.persist(run);
+            return result;
+          });
+        },
+        log: (text: string) =>
+          this.contextCall(run, () => this.appendLog(run, text)),
+      });
+      const stopped = new Promise<never>((_, reject) => {
+        run.stop = reject;
+      });
+      work = Promise.resolve().then(() => this.runRunner(context));
+      work.catch(() => undefined);
+      timer = setTimeout(() => {
+        run.accepting = false;
+        controller.abort();
+        const error = new RehearsalError(
+          "run_timeout",
+          `Run exceeded ${this.limits.maxRunMs} ms`
+        );
+        run.stop?.(error);
+      }, this.limits.maxRunMs);
+      await Promise.race([work, stopped]);
+      await this.enqueue(run, async () => {
+        if (terminal.has(run.summary.executionStatus)) return;
+        if (!run.accepting || run.summary.executionStatus !== "collecting") {
+          await this.fail(
+            run,
+            new RehearsalError(
+              "invalid_state",
+              "Runner must reach collecting before completion"
+            ),
+            "invalid-final-state"
+          );
+          return;
+        }
+        run.recorder!.finish();
+        run.accepting = false;
+        run.summary.executionStatus = "completed";
+        try {
+          await this.persist(run);
+        } catch (error) {
+          run.summary.executionStatus = "running";
+          await this.fail(run, error, "task-persistence-failed");
+        }
+      });
+    } catch (error) {
+      await this.enqueue(run, () =>
+        this.fail(
+          run,
+          error,
+          error instanceof RehearsalError && error.code === "run_timeout"
+            ? "execution-budget-exceeded"
+            : "runner-failed"
+        )
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
+      run.accepting = false;
+      run.recorder?.close();
+      await run.tail;
+      // An uncooperative injected runner keeps the slot and root lock until it settles.
+      // A timeout/cancel changes the visible task state immediately, not concurrency safety.
+      if (work) await work.catch(() => undefined);
+      await run.tail;
+      run.input = undefined;
+      run.logs = [];
+      run.recorder = undefined;
+    }
+  }
+
+  private async appendLog(run: ManagedRun, text: string): Promise<void> {
+    if (typeof text !== "string")
+      throw new RehearsalError("invalid_log", "Diagnostic log must be text");
+    const at = new Date().toISOString();
+    let safeText = truncateUtf8(text, this.limits.maxLogEntryBytes);
+    let entry = { at, text: safeText },
+      bytes = jsonBytes(entry) + 1;
+    while (bytes > this.limits.maxLogEntryBytes && safeText.length) {
+      safeText = truncateUtf8(
+        safeText,
+        Math.max(
+          0,
+          Buffer.byteLength(safeText, "utf8") -
+            Math.max(1, bytes - this.limits.maxLogEntryBytes)
+        )
+      );
+      entry = { at, text: safeText };
+      bytes = jsonBytes(entry) + 1;
+    }
+    if (safeText !== text) run.summary.diagnostics.truncated = true;
+    if (
+      bytes > this.limits.maxLogEntryBytes ||
+      run.summary.diagnostics.entries >= this.limits.maxLogEntries ||
+      run.summary.diagnostics.bytes + bytes > this.limits.maxLogBytes
+    ) {
+      run.summary.diagnostics.truncated = true;
+    } else {
+      const nextLogs = [...run.logs, entry];
+      await this.storage.writeLogs(
+        run.summary.runId,
+        nextLogs.map((log) => JSON.stringify(log)).join("\n") + "\n"
+      );
+      run.logs = nextLogs;
+      run.summary.diagnostics.entries++;
+      run.summary.diagnostics.bytes += bytes;
+    }
+    await this.persist(run);
+  }
+
+  async inspect(runId: string): Promise<RunSummary> {
+    return structuredClone(this.getRun(runId).summary);
+  }
+
+  async list(options: ListOptions = {}): Promise<ListResult> {
+    const { offset, limit } = this.page(options.offset, options.limit);
+    const all = [...this.runs.values()]
+      .map((run) => run.summary)
+      .sort(
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) ||
+          a.runId.localeCompare(b.runId)
+      );
+    const runs: RunSummary[] = [],
+      bytes = { count: 0 };
+    for (const summary of all.slice(offset, offset + limit)) {
+      if (!this.fitPage(bytes, summary)) break;
+      runs.push(structuredClone(summary));
+    }
+    const next = offset + runs.length;
+    return {
+      runs,
+      nextOffset: next < all.length ? next : null,
+      hasMore: next < all.length,
+    };
+  }
+
+  async cancel(runId: string): Promise<RunSummary> {
+    this.assertOpen();
+    const run = this.getRun(runId);
+    if (terminal.has(run.summary.executionStatus)) {
+      await run.tail;
+      return structuredClone(run.summary);
+    }
+    run.shutdownReason = "cancelled";
+    run.accepting = false;
+    run.controller?.abort();
+    run.stop?.(new RehearsalError("run_cancelled", "Run was cancelled"));
+    return this.enqueue(run, async () => {
+      if (!terminal.has(run.summary.executionStatus)) {
+        run.summary.executionStatus = "cancelled";
+        run.recorder?.close();
+        this.incomplete(run.summary, "run-cancelled");
+        await this.persist(run).catch(() => undefined);
+      }
+      return structuredClone(run.summary);
+    });
+  }
+
+  async readInput(runId: string): Promise<FixedInput> {
+    const run = this.getRun(runId);
+    const stored = (await this.storage.readInput(runId)) as FixedInput;
+    const { inputHash, ...body } = stored;
+    if (
+      inputHash !== run.summary.inputHash ||
+      sha256(JSON.stringify(body)) !== inputHash
+    )
+      throw new RehearsalError(
+        "storage",
+        "Persisted rehearsal input hash mismatch"
+      );
+    return deepFreeze(cloneJson(stored)) as unknown as FixedInput;
+  }
+
+  async readEvents(
+    runId: string,
+    options: ReadEventOptions = {}
+  ): Promise<ReadEventResult> {
+    const run = this.getRun(runId),
+      after = options.afterSequence ?? 0;
+    const { limit } = this.page(0, options.limit);
+    if (!Number.isSafeInteger(after) || after < 0)
+      throw new RehearsalError("invalid_request", "Invalid event cursor");
+    const allFiles = await this.storage.readEventFiles(runId, 0);
+    if (
+      terminal.has(run.summary.executionStatus) &&
+      !run.accepting &&
+      run.pending === 0 &&
+      (allFiles.length !== run.summary.recording.eventCount ||
+        (allFiles.length > 0 &&
+          Number(allFiles.at(-1)!.slice(0, 12)) !==
+            run.summary.recording.lastSequence))
+    ) {
+      const changed = !run.summary.observationCompleteness.reasons.includes(
+        "record-segment-missing"
+      );
+      this.incomplete(run.summary, "record-segment-missing");
+      if (changed && !this.closed)
+        await this.enqueue(run, () => this.persist(run).catch(() => undefined));
+    }
+    const files = allFiles.filter((file) => Number(file.slice(0, 12)) > after);
+    const events: ProtocolEvent[] = [],
+      bytes = { count: 0 };
+    for (const file of files) {
+      if (events.length >= limit) break;
+      const event = await this.storage.readEvent(runId, file);
+      if (
+        event.runId !== runId ||
+        event.sequence !== Number(file.slice(0, 12)) ||
+        event.protocolVersion !== 1
+      )
+        throw new RehearsalError("storage", "Stored event header mismatch");
+      if (!this.fitPage(bytes, event)) break;
+      events.push(event);
+    }
+    const next = events.at(-1)?.sequence ?? after;
+    const hasMore = files.some((file) => Number(file.slice(0, 12)) > next);
+    return {
+      events,
+      nextAfterSequence: hasMore ? next : null,
+      hasMore,
+      observationCompleteness: structuredClone(
+        run.summary.observationCompleteness
+      ),
+    };
+  }
+
+  async readLogs(
+    runId: string,
+    options: ReadLogsOptions = {}
+  ): Promise<ReadLogsResult> {
+    const run = this.getRun(runId),
+      { offset, limit } = this.page(options.offset, options.limit);
+    const text = await this.storage.readLogs(runId);
+    const logs = text
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { at: string; text: string }),
+      entries: { at: string; text: string }[] = [],
+      bytes = { count: 0 };
+    for (const log of logs.slice(offset, offset + limit)) {
+      if (!this.fitPage(bytes, log)) break;
+      entries.push({ ...log });
+    }
+    const next = offset + entries.length;
+    return {
+      entries,
+      nextOffset: next < logs.length ? next : null,
+      hasMore: next < logs.length,
+      truncated: run.summary.diagnostics.truncated,
+    };
+  }
+
+  private page(offset = 0, limit = 50): { offset: number; limit: number } {
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1
+    )
+      throw new RehearsalError("invalid_request", "Invalid query page");
+    return { offset, limit: Math.min(limit, this.limits.maxPageSize) };
+  }
+
+  private fitPage(bytes: { count: number }, value: unknown): boolean {
+    const size = jsonBytes(value);
+    if (size > this.limits.maxPageBytes)
+      throw new RehearsalError(
+        "page_too_small",
+        "A single result exceeds maxPageBytes"
+      );
+    if (bytes.count + size > this.limits.maxPageBytes) return false;
+    bytes.count += size;
+    return true;
+  }
+
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
+    this.closed = true;
+    for (const run of this.runs.values()) {
+      if (!terminal.has(run.summary.executionStatus))
+        run.shutdownReason = "interrupted";
+      run.accepting = false;
+      run.controller?.abort();
+      run.stop?.(new RehearsalError("manager_closed", "Manager was closed"));
+    }
+    this.closePromise = (async () => {
+      await this.startTail;
+      for (const run of this.runs.values())
+        await this.enqueue(run, async () => {
+          if (!terminal.has(run.summary.executionStatus)) {
+            run.summary.executionStatus = "interrupted";
+            run.recorder?.close();
+            this.incomplete(run.summary, "manager-closed");
+            await this.persist(run).catch(() => undefined);
+          }
+        });
+      this.shutdownPersisted = true;
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        this.active?.finished ?? Promise.resolve(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, this.limits.shutdownGraceMs);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      await this.releaseWhenIdle();
+    })();
+    return this.closePromise;
+  }
+
+  private async releaseWhenIdle(): Promise<void> {
+    if (this.closed && this.shutdownPersisted && !this.active)
+      await this.storage.releaseLock().catch(() => undefined);
+  }
+}
