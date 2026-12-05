@@ -1,17 +1,34 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   RehearsalManager,
   type RehearsalRunner,
   type RunnerContext,
   type RunSummary,
-} from '../apps/server/src/rehearsal/index.js';
-import { RehearsalStorage } from '../apps/server/src/rehearsal/storage.js';
-import { createRehearsalFixture, eventually, gate, within } from './support/rehearsal-fixtures.js';
-import { completeSyntheticRun, eventFor, openFixture, readTask, rehearsalCode, requestFor, runPath, terminalRun } from './support/rehearsal-api.js';
+} from "../apps/server/src/rehearsal/index.js";
+import { RehearsalStorage } from "../apps/server/src/rehearsal/storage.js";
+import {
+  createRehearsalFixture,
+  eventually,
+  gate,
+  snapshotDirectory,
+  within,
+} from "./support/rehearsal-fixtures.js";
+import {
+  completeSyntheticRun,
+  eventFor,
+  openFixture,
+  readTask,
+  rehearsalCode,
+  requestFor,
+  runPath,
+  terminalRun,
+} from "./support/rehearsal-api.js";
 
 test('rehearsal starts promptly, permits queries and never runs more than one controlled runner', async t => {
   const entered = gate<RunnerContext>();
@@ -142,31 +159,75 @@ test('rehearsal runner throws and illegal state transitions fail explicitly, the
   }
 });
 
-test('rehearsal execution budget exposes failure promptly but retains concurrency until an uncooperative runner settles', async t => {
-  const entered = gate<RunnerContext>(), release = gate<void>();
+test("rehearsal execution budget exposes failure promptly but retains concurrency until an uncooperative runner settles", async (t) => {
+  const entered = gate<RunnerContext>(),
+    release = gate<void>();
+  const budgetMs = 100;
+  const scheduledBudgets: (() => void)[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  // Fire the actual budget callback after the gate, independent of parallel CI disk latency.
+  // Helper deadlines stay real; this does not claim a native watchdog or wall-clock precision.
+  t.mock.method(
+    globalThis,
+    "setTimeout",
+    (
+      callback: (...args: unknown[]) => void,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
+      if (timeout === budgetMs) {
+        scheduledBudgets.push(() => callback(...args));
+        return realSetTimeout(callback, 60_000, ...args);
+      }
+      return realSetTimeout(callback, timeout, ...args);
+    }
+  );
   let calls = 0;
   const runner: RehearsalRunner = {
-    kind: 'mock',
+    kind: "mock",
     async run(context) {
       calls++;
-      if (calls === 1) { await context.phase('loading'); await context.phase('running'); entered.resolve(context); await release.promise; }
-      else await completeSyntheticRun(context);
+      if (calls === 1) {
+        await context.phase("loading");
+        await context.phase("running");
+        entered.resolve(context);
+        await release.promise;
+      } else await completeSyntheticRun(context);
     },
   };
-  const f = await openFixture(t, { runner, limits: { maxRunMs: 100 } });
+  const f = await openFixture(t, { runner, limits: { maxRunMs: budgetMs } });
   try {
     const first = await f.manager.start(f.request);
-    const context = await within(entered.promise, 'runner before timeout');
+    const context = await within(
+      entered.promise,
+      "runner before controlled timeout",
+      15_000
+    );
+    assert.equal(scheduledBudgets.length, 1);
+    scheduledBudgets[0]();
     const failed = await terminalRun(f.manager, first.runId);
-    assert.equal(failed.executionStatus, 'failed');
-    assert(failed.observationCompleteness.reasons.includes('execution-budget-exceeded'));
+    assert.equal(failed.executionStatus, "failed");
+    assert(
+      failed.observationCompleteness.reasons.includes(
+        "execution-budget-exceeded"
+      )
+    );
     assert.equal(context.signal.aborted, true);
     const queued = await f.manager.start(f.request);
-    assert.equal((await f.manager.inspect(queued.runId)).executionStatus, 'queued');
+    assert.equal(
+      (await f.manager.inspect(queued.runId)).executionStatus,
+      "queued"
+    );
     assert.equal(calls, 1);
     release.resolve();
-    assert.equal((await terminalRun(f.manager, queued.runId)).executionStatus, 'completed');
-  } finally { release.resolve(); }
+    assert.equal(
+      (await terminalRun(f.manager, queued.runId)).executionStatus,
+      "completed"
+    );
+    assert.equal(scheduledBudgets.length, 2);
+  } finally {
+    release.resolve();
+  }
 });
 
 test('rehearsal bounded queue rejects excess without affecting existing tasks or originals', async t => {
@@ -280,3 +341,128 @@ test('rehearsal restart preserves completed/failed/cancelled terminal states and
   try { assert.deepEqual(await manager.inspect(run.runId), done); }
   finally { await manager.close(); }
 });
+
+test("rehearsal recovery preserves partial unpublished UUID directories without blocking valid runs or inventing completed jobs", async (t) => {
+  const f = await createRehearsalFixture();
+  t.after(() => f.cleanup());
+  let manager = await RehearsalManager.open({ dataRoot: f.dataRoot });
+  try {
+    const valid = await manager.start(requestFor(f.project, 0));
+    const done = await terminalRun(manager, valid.runId);
+    const input = await manager.readInput(valid.runId);
+    await manager.close();
+    const orphans: { id: string; before: Record<string, string> }[] = [];
+    for (const stage of [
+      "directory",
+      "records",
+      "input",
+      "task-temporary",
+    ] as const) {
+      const id = randomUUID();
+      const directory = runPath(f.dataRoot, id);
+      await mkdir(directory);
+      if (stage !== "directory") await mkdir(join(directory, "records"));
+      if (stage === "input" || stage === "task-temporary")
+        await writeFile(join(directory, "input.json"), JSON.stringify(input));
+      if (stage === "task-temporary")
+        await writeFile(
+          join(directory, "task.json.tmp-" + randomUUID()),
+          JSON.stringify({ ...done, runId: id })
+        );
+      orphans.push({ id, before: await snapshotDirectory(directory) });
+    }
+    // These are real on-disk crash-stage fixtures, not a claim that a live BDS was started.
+    manager = await RehearsalManager.open({ dataRoot: f.dataRoot });
+    assert.deepEqual(await manager.inspect(valid.runId), done);
+    const listed = await manager.list();
+    for (const orphan of orphans)
+      assert(
+        !listed.runs.some((run) => run.runId === orphan.id),
+        "Unpublished directories are not committed tasks."
+      );
+    const next = await manager.start(requestFor(f.project, 0));
+    assert.equal(
+      (await terminalRun(manager, next.runId)).executionStatus,
+      "completed"
+    );
+    for (const orphan of orphans)
+      assert.deepEqual(
+        await snapshotDirectory(runPath(f.dataRoot, orphan.id)),
+        orphan.before,
+        "Recovery must not delete or rewrite unknown partial input bytes."
+      );
+  } finally {
+    await manager.close();
+    await f.assertOriginalUnchanged();
+  }
+});
+
+test(
+  "rehearsal actual child exits after persisted input before task publication and recovery keeps the root usable",
+  { timeout: 30_000 },
+  async (t) => {
+    const f = await createRehearsalFixture();
+    t.after(() => f.cleanup());
+    const childFile = fileURLToPath(
+      new URL("./support/rehearsal-crash-child.ts", import.meta.url)
+    );
+    const child = spawn(
+      process.execPath,
+      ["--import", "tsx", childFile, f.dataRoot, "publish-input"],
+      {
+        cwd: fileURLToPath(new URL("../", import.meta.url)),
+        stdio: ["ignore", "pipe", "pipe"],
+      }
+    );
+    let stdout = "",
+      stderr = "";
+    child.stdout.on("data", (bytes) => {
+      stdout += bytes.toString();
+    });
+    child.stderr.on("data", (bytes) => {
+      stderr += bytes.toString();
+    });
+    const code = await within(
+      new Promise<number | null>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", resolve);
+      }),
+      "isolated publication crash child",
+      20_000
+    );
+    assert.equal(code, 0, stderr);
+    const evidence = JSON.parse(stdout.trim()) as {
+      runDirectory: string;
+      inputSha256: string;
+    };
+    const inputPath = join(evidence.runDirectory, "input.json");
+    const input = await readFile(inputPath);
+    const { createHash } = await import("node:crypto");
+    assert.equal(
+      createHash("sha256").update(input).digest("hex"),
+      evidence.inputSha256
+    );
+    const before = await snapshotDirectory(evidence.runDirectory);
+    const manager = await RehearsalManager.open({ dataRoot: f.dataRoot });
+    try {
+      assert.equal(
+        (await manager.list()).runs.length,
+        0,
+        "An unpublished run is not a committed queued task."
+      );
+      const next = await manager.start(requestFor(f.project, 0));
+      assert.equal(
+        (await terminalRun(manager, next.runId)).executionStatus,
+        "completed"
+      );
+      assert.deepEqual(
+        await snapshotDirectory(evidence.runDirectory),
+        before,
+        "Recovery preserves unpublished bytes for diagnosis."
+      );
+      await f.assertOriginalUnchanged();
+    } finally {
+      await manager.close();
+    }
+  }
+);

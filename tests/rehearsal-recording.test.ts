@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import {
   type EmitResult,
   type ProtocolEvent,
+  type ReadEventOptions,
   type RehearsalRunner,
   type RunnerContext,
 } from '../apps/server/src/rehearsal/index.js';
-import { gate } from './support/rehearsal-fixtures.js';
+import { validateProtocolEvent } from '../apps/server/src/rehearsal/recording.js';
+import { RehearsalStorage } from '../apps/server/src/rehearsal/storage.js';
+import { gate, within } from './support/rehearsal-fixtures.js';
 import { completeSyntheticRun, eventFor, openFixture, readTask, rehearsalCode, runPath, terminalRun } from './support/rehearsal-api.js';
 
 test('rehearsal records immutable envelopes in exact order and paginates without gaps or caller mutation', async t => {
@@ -61,8 +63,8 @@ test('rehearsal rejects malformed protocol/state/sequence/payload and still exec
     { name: 'empty request', code: 'invalid_event', mutate: event => { event.requestId = ''; } },
     { name: 'oversized request', code: 'invalid_event', mutate: event => { event.requestId = 'x'.repeat(129); } },
     { name: 'sequence gap', code: 'invalid_sequence', mutate: event => { event.sequence = 3; } },
-    { name: 'duplicate sequence', code: 'invalid_sequence', mutate: event => { event.sequence = 1; } },
-    { name: 'fractional sequence', code: 'invalid_sequence', mutate: event => { event.sequence = 2.1; } },
+    { name: 'duplicate sequence', code: 'invalid_sequence', mutate: event => { event.sequence = 1; event.tick = 0; event.phase = 'initial'; event.type = 'keyframe'; event.payload = {}; } },
+    { name: 'fractional sequence', code: 'invalid_event', mutate: event => { event.sequence = 2.1; } },
     { name: 'negative tick', code: 'invalid_event', mutate: event => { event.tick = -1; } },
     { name: 'fractional tick', code: 'invalid_event', mutate: event => { event.tick = 0.5; } },
     { name: 'unbounded tick', code: 'invalid_event', mutate: event => { event.tick = 1000000001; } },
@@ -142,6 +144,9 @@ test('rehearsal event/byte/count overflow is bounded and explicitly incomplete, 
       for (const file of files) assert((await stat(runPath(f.dataRoot, run.runId, 'records', file))).size <= (limits.maxEventBytes ?? 65536));
       assert(done.recording.storedBytes <= (limits.maxRecordingBytes ?? 64 * 1024 * 1024));
       assert(done.recording.eventCount <= (limits.maxEvents ?? 10000));
+      const page = await f.manager.readEvents(run.runId);
+      assert.equal(page.observationCompleteness.status, 'incomplete', 'Known dropped records remain readable but never complete.');
+      assert(page.events.length <= done.recording.eventCount);
     });
   }
 });
@@ -208,7 +213,7 @@ test('rehearsal missing initial/final observations and missing disk segments can
       } else {
         assert.equal(done.observationCompleteness.status, 'incomplete');
         assert.equal(done.verdict, 'inconclusive');
-        assert(done.observationCompleteness.reasons.includes('final-observation-missing'));
+        assert(done.observationCompleteness.reasons.includes('final-keyframe-missing'));
         if (mode === 'no-events') assert(done.observationCompleteness.reasons.includes('initial-keyframe-missing'));
       }
     });
@@ -279,4 +284,152 @@ test('rehearsal detects input tampering and corrupt stored protocol records inst
   const f = await openFixture(t); const run = await f.manager.start(f.request); await terminalRun(f.manager, run.runId);
   const path = runPath(f.dataRoot, run.runId, 'input.json'); const input = JSON.parse(await readFile(path, 'utf8')); input.scenario.ticks = 999; await writeFile(path, JSON.stringify(input));
   await assert.rejects(f.manager.readInput(run.runId), rehearsalCode('storage'));
+});
+
+test("rehearsal reading an active file snapshot cannot permanently mark later completed records missing", async (t) => {
+  const entered = gate<void>(),
+    finish = gate<void>();
+  const snapshotTaken = gate<string[]>(),
+    readRelease = gate<void>();
+  const f = await openFixture(t, {
+    runner: {
+      kind: "mock",
+      async run(context) {
+        await context.phase("loading");
+        await context.phase("running");
+        await context.emit(eventFor(context, 1));
+        entered.resolve();
+        await finish.promise;
+        await context.phase("collecting");
+        await context.emit(eventFor(context, 2, 1, "final"));
+      },
+    },
+  });
+  const originalRead = RehearsalStorage.prototype.readEventFiles;
+  let targetId: string | undefined,
+    held = false;
+  t.mock.method(
+    RehearsalStorage.prototype,
+    "readEventFiles",
+    async function (this: RehearsalStorage, runId: string, after: number) {
+      const files = await originalRead.call(this, runId, after);
+      if (runId === targetId && !held) {
+        held = true;
+        snapshotTaken.resolve([...files]);
+        await readRelease.promise;
+      }
+      return files;
+    }
+  );
+  let pendingRead: ReturnType<typeof f.manager.readEvents> | undefined;
+  try {
+    const run = await f.manager.start(f.request);
+    targetId = run.runId;
+    await within(
+      entered.promise,
+      "initial record before snapshot race",
+      15_000
+    );
+    pendingRead = f.manager.readEvents(run.runId);
+    pendingRead.catch(() => undefined);
+    assert.deepEqual(
+      await within(snapshotTaken.promise, "captured active file list", 15_000),
+      ["000000000001.json"]
+    );
+    finish.resolve();
+    const done = await terminalRun(f.manager, run.runId);
+    assert.equal(done.observationCompleteness.status, "complete");
+    assert.equal(done.recording.eventCount, 2);
+    readRelease.resolve();
+    const oldPage = await pendingRead;
+    assert.notEqual(
+      oldPage.observationCompleteness.status,
+      "incomplete",
+      "An older active snapshot is not evidence of lost completed records."
+    );
+    assert(
+      !oldPage.observationCompleteness.reasons.includes(
+        "record-segment-missing"
+      )
+    );
+    const finalPage = await f.manager.readEvents(run.runId);
+    assert.equal(finalPage.events.length, 2);
+    assert.equal(finalPage.observationCompleteness.status, "complete");
+    assert.equal(
+      (await f.manager.inspect(run.runId)).observationCompleteness.status,
+      "complete"
+    );
+    assert.equal(
+      (await readTask(f.dataRoot, run.runId)).observationCompleteness.status,
+      "complete"
+    );
+  } finally {
+    finish.resolve();
+    readRelease.resolve();
+    await pendingRead?.catch(() => undefined);
+  }
+});
+
+test("rehearsal corrupt record ordering or missing final boundary cannot be reported complete at any page size or cursor", async (t) => {
+  const queries: ReadEventOptions[] = [
+    { limit: 1 },
+    { limit: 2 },
+    { limit: 3 },
+    { afterSequence: 2, limit: 1 },
+  ];
+  for (const mode of [
+    "cross-page-tick-reversal",
+    "missing-final-boundary",
+  ] as const) {
+    for (const query of queries) {
+      await t.test(mode + " " + JSON.stringify(query), async (t) => {
+        const f = await openFixture(t);
+        f.request.scenario = { ticks: 1 };
+        const run = await f.manager.start(f.request);
+        const done = await terminalRun(f.manager, run.runId);
+        assert.equal(done.observationCompleteness.status, "complete");
+        assert.equal(done.recording.eventCount, 3);
+        const sequence = mode === "cross-page-tick-reversal" ? 2 : 3;
+        const path = runPath(
+          f.dataRoot,
+          run.runId,
+          "records",
+          String(sequence).padStart(12, "0") + ".json"
+        );
+        const event = JSON.parse(await readFile(path, "utf8")) as ProtocolEvent;
+        if (mode === "cross-page-tick-reversal") event.tick = 2;
+        else event.phase = "tick-boundary";
+        assert.doesNotThrow(
+          () => validateProtocolEvent(event, run.runId),
+          "The isolated header remains legal; whole-recording semantics are corrupt."
+        );
+        await writeFile(path, JSON.stringify(event));
+        let page: Awaited<ReturnType<typeof f.manager.readEvents>> | undefined;
+        try {
+          page = await f.manager.readEvents(run.runId, query);
+        } catch (error) {
+          rehearsalCode("storage")(error);
+        }
+        if (page)
+          assert.equal(
+            page.observationCompleteness.status,
+            "incomplete",
+            "A bounded page must not bypass whole-recording integrity."
+          );
+        const inspected = await f.manager.inspect(run.runId);
+        assert.equal(
+          inspected.executionStatus,
+          "completed",
+          "The procedure finished, but its later-corrupted observation is not complete."
+        );
+        assert.equal(inspected.observationCompleteness.status, "incomplete");
+        assert.equal(inspected.verdict, "inconclusive");
+        assert(inspected.observationCompleteness.reasons.length > 0);
+        const stored = await readTask(f.dataRoot, run.runId);
+        assert.equal(stored.observationCompleteness.status, "incomplete");
+        assert.equal(stored.verdict, "inconclusive");
+        await f.assertOriginalUnchanged();
+      });
+    }
+  }
 });
