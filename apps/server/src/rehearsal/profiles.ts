@@ -24,7 +24,7 @@ export const MOCK_PROFILE: RuntimeProfile = Object.freeze({
   }),
   capabilities: Object.freeze({
     recording: true,
-    replay: true,
+    replay: false,
     realTime: false,
     step: false,
   }),
