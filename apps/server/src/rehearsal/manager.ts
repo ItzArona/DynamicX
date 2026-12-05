@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { RehearsalRecorder } from "./recording.js";
+import { RehearsalRecorder, validateProtocolEvent } from "./recording.js";
 import { MOCK_PROFILE, resolveMockProfile } from "./profiles.js";
 import { RehearsalStorage } from "./storage.js";
 import {
@@ -129,40 +129,166 @@ export class RehearsalManager {
   }
 
   private validateStoredSummary(summary: RunSummary, runId: string): void {
+    const invalid = (detail: string): never => {
+      throw new RehearsalError(
+        "storage",
+        `Invalid persisted task ${runId}: ${detail}`
+      );
+    };
+    const object = (value: unknown): value is Record<string, unknown> =>
+      !!value && typeof value === "object" && !Array.isArray(value);
+    const exactKeys = (
+      value: unknown,
+      required: string[],
+      optional: string[] = []
+    ): boolean =>
+      object(value) &&
+      required.every((key) => Object.hasOwn(value, key)) &&
+      Object.keys(value).every(
+        (key) => required.includes(key) || optional.includes(key)
+      );
+    const integer = (value: unknown): value is number =>
+      typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+    const timestamp = (value: unknown): value is string =>
+      typeof value === "string" &&
+      value.length === 24 &&
+      Number.isFinite(Date.parse(value)) &&
+      new Date(value).toISOString() === value;
+    const fields = [
+      "schemaVersion",
+      "runId",
+      "profileId",
+      "projectId",
+      "createdAt",
+      "updatedAt",
+      "executionStatus",
+      "verdict",
+      "observationCompleteness",
+      "engineProvenance",
+      "inputHash",
+      "recording",
+      "diagnostics",
+      "persistence",
+    ];
     if (
-      !summary ||
+      !exactKeys(summary, fields, ["error"]) ||
       summary.schemaVersion !== 1 ||
       summary.runId !== runId ||
+      summary.profileId !== MOCK_PROFILE.id
+    )
+      invalid("schema or identity");
+    if (
+      typeof summary.projectId !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(summary.projectId) ||
+      summary.projectId === "." ||
+      summary.projectId === ".."
+    )
+      invalid("project identity");
+    if (
+      !timestamp(summary.createdAt) ||
+      !timestamp(summary.updatedAt) ||
+      summary.updatedAt < summary.createdAt
+    )
+      invalid("timestamps");
+    if (
+      typeof summary.executionStatus !== "string" ||
       (!terminal.has(summary.executionStatus) &&
-        !Object.hasOwn(allowed, summary.executionStatus)) ||
+        !Object.hasOwn(allowed, summary.executionStatus))
+    )
+      invalid("execution status");
+    if (
       JSON.stringify(summary.engineProvenance) !==
         JSON.stringify(MOCK_PROFILE) ||
-      summary.profileId !== MOCK_PROFILE.id ||
-      !/^[a-f0-9]{64}$/.test(summary.inputHash) ||
-      !summary.recording ||
-      !summary.diagnostics ||
-      !summary.observationCompleteness ||
-      !Array.isArray(summary.observationCompleteness.reasons) ||
-      !["not-evaluated", "inconclusive"].includes(summary.verdict)
+      typeof summary.inputHash !== "string" ||
+      !/^[a-f0-9]{64}$/.test(summary.inputHash)
     )
-      throw new RehearsalError(
-        "storage",
-        `Invalid persisted task or provenance: ${runId}`
-      );
-    for (const value of Object.values(summary.recording))
-      if (!Number.isSafeInteger(value) || value < 0)
-        throw new RehearsalError(
-          "storage",
-          "Invalid persisted recording counters"
-        );
+      invalid("engine provenance or input hash");
     if (
-      summary.recording.eventCount > this.limits.maxEvents ||
-      summary.recording.storedBytes > this.limits.maxRecordingBytes
+      !["saved", "failed"].includes(summary.persistence) ||
+      (summary.error !== undefined &&
+        (typeof summary.error !== "string" ||
+          Buffer.byteLength(summary.error, "utf8") > 2048))
     )
-      throw new RehearsalError(
-        "storage",
-        "Persisted recording exceeds configured limits"
-      );
+      invalid("persistence or error");
+    const recording = summary.recording;
+    if (
+      !exactKeys(recording, [
+        "eventCount",
+        "droppedEvents",
+        "storedBytes",
+        "lastSequence",
+      ]) ||
+      !Object.values(recording).every(integer)
+    )
+      invalid("recording counters");
+    if (
+      recording.eventCount > this.limits.maxEvents ||
+      recording.storedBytes > this.limits.maxRecordingBytes ||
+      recording.lastSequence < recording.eventCount ||
+      recording.lastSequence > recording.eventCount + recording.droppedEvents
+    )
+      invalid("recording limits or sequence accounting");
+    if (
+      (recording.eventCount === 0 &&
+        (recording.storedBytes !== 0 || recording.lastSequence !== 0)) ||
+      (recording.eventCount > 0 && recording.storedBytes < recording.eventCount)
+    )
+      invalid("recording byte accounting");
+    const diagnostics = summary.diagnostics;
+    if (
+      !exactKeys(diagnostics, ["entries", "bytes", "truncated"]) ||
+      !integer(diagnostics.entries) ||
+      !integer(diagnostics.bytes) ||
+      typeof diagnostics.truncated !== "boolean" ||
+      diagnostics.entries > this.limits.maxLogEntries ||
+      diagnostics.bytes > this.limits.maxLogBytes ||
+      (diagnostics.entries === 0 && diagnostics.bytes !== 0) ||
+      (diagnostics.entries > 0 && diagnostics.bytes < diagnostics.entries)
+    )
+      invalid("diagnostic counters");
+    const completeness = summary.observationCompleteness;
+    if (
+      !exactKeys(completeness, ["status", "scope", "reasons"]) ||
+      !["pending", "complete", "incomplete"].includes(completeness.status) ||
+      completeness.scope !== "mock-metadata" ||
+      !Array.isArray(completeness.reasons) ||
+      completeness.reasons.length > 32 ||
+      completeness.reasons.some(
+        (reason) =>
+          typeof reason !== "string" ||
+          !reason ||
+          Buffer.byteLength(reason, "utf8") > 256
+      ) ||
+      new Set(completeness.reasons).size !== completeness.reasons.length
+    )
+      invalid("observation completeness");
+    if (completeness.status === "incomplete") {
+      if (
+        summary.verdict !== "inconclusive" ||
+        completeness.reasons.length === 0
+      )
+        invalid("incomplete verdict or missing reason");
+    } else if (
+      summary.verdict !== "not-evaluated" ||
+      completeness.reasons.length !== 0 ||
+      recording.droppedEvents !== 0 ||
+      summary.persistence !== "saved"
+    )
+      invalid("complete/pending verdict or loss accounting");
+    if (summary.executionStatus === "completed") {
+      if (completeness.status === "pending")
+        invalid("completed run cannot have pending observations");
+    } else if (terminal.has(summary.executionStatus)) {
+      if (completeness.status !== "incomplete")
+        invalid("non-completed terminal must be incomplete");
+    } else if (completeness.status === "complete")
+      invalid("active run cannot claim complete observations");
+    if (
+      completeness.status === "complete" &&
+      (recording.eventCount < 2 ||
+        recording.lastSequence !== recording.eventCount)
+    )
+      invalid("complete recording lacks initial/final records");
   }
 
   private assertOpen(): void {
@@ -677,13 +803,32 @@ export class RehearsalManager {
       bytes = { count: 0 };
     for (const file of files) {
       if (events.length >= limit) break;
-      const event = await this.storage.readEvent(runId, file);
-      if (
-        event.runId !== runId ||
-        event.sequence !== Number(file.slice(0, 12)) ||
-        event.protocolVersion !== 1
-      )
-        throw new RehearsalError("storage", "Stored event header mismatch");
+      let event: ProtocolEvent;
+      try {
+        event = validateProtocolEvent(
+          await this.storage.readEvent(runId, file),
+          runId
+        );
+        if (event.sequence !== Number(file.slice(0, 12)))
+          throw new RehearsalError(
+            "storage",
+            "Stored event sequence does not match its segment"
+          );
+        const previous = events.at(-1);
+        if (
+          previous &&
+          (event.tick < previous.tick || previous.phase === "final")
+        )
+          throw new RehearsalError(
+            "storage",
+            "Stored event ordering is invalid"
+          );
+      } catch (error) {
+        throw new RehearsalError(
+          "storage",
+          `Stored event is invalid: ${this.errorText(error)}`
+        );
+      }
       if (!this.fitPage(bytes, event)) break;
       events.push(event);
     }

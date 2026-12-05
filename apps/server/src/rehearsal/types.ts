@@ -23,7 +23,7 @@ export interface RuntimeProfile {
   };
   readonly capabilities: {
     readonly recording: true;
-    readonly replay: true;
+    readonly replay: false;
     readonly realTime: false;
     readonly step: false;
   };
