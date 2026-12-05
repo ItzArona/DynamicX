@@ -77,6 +77,7 @@ docs/REHEARSAL_PROGRESS.md
 ```
 
 日志精确根目录：`D:\workon\DynamicX\.snow\worktrees\team-1796453762853\rehearsal-final-qa\target\rehearsal-final-qa\logs`。下表文件名均相对此目录；每个命令旁保存 `.exit.txt`，`frozen-tree.txt` 记录代码树和隔离环境，`checksums.txt` 保存原始日志字节 SHA-256。日志在忽略的 target 中，不作为 Git 产物加入；原红色日志不覆盖。
+归档存放位置：上述 worktree 日志路径为执行时路径；lead 在 cleanup 前将 26 份日志归档到主目录忽略路径 `D:\workon\DynamicX\target\rehearsal-qa-20261205`（相对主目录 `target/rehearsal-qa-20261205`），cleanup 后请在此查找；原始日志字节与 `checksums.txt` 校验值保持不变。
 
 `CARGO_TARGET_DIR` 是本 worktree `target/rehearsal-final-qa/cargo/` 的绝对路径，`TEMP`/`TMP` 都是 `target/rehearsal-final-qa/tmp/` 的绝对路径，全部 D 盘。复用已有 workspace node_modules 解析和本地 Wasm std，没有 npm ci、大型工具安装、BDS/SDK 下载、清理用户数据/其他 worktree、按进程名终止或 push。故障 child 仅自行退出；CI 资源是合成格式 fixture，没有 Minecraft APK/Mojang 美术或真服。
 
