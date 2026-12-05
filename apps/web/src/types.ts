@@ -4,10 +4,12 @@ export interface Tag { type: string; value: unknown }
 export interface Block { pos: Vec3; name: string; states: States; nbt?: Record<string, Tag> }
 export interface Entity { id: string; identifier: string; pos: Vec3; nbt?: Record<string, Tag> }
 export interface Project { id: string; name: string; version: string; createdAt: string; updatedAt: string; blocks: Block[]; entities: Entity[]; metadata: Record<string, unknown> }
-export interface ProjectSummary { id: string; name: string; version: string; blockCount: number; entityCount: number }
-export interface BlockDefinition { name: string; faces: Partial<Record<'up' | 'down' | 'north' | 'south' | 'east' | 'west', string>>; faceTints?: Partial<Record<'up' | 'down' | 'north' | 'south' | 'east' | 'west', string>>; transparent?: boolean; source: string; geometry?: string; warning?: string }
+export interface ProjectSummary { constructionStatus?: 'IDLE'|'WORKING'|'INACTIVE'; edition?: 'java'|'bedrock'; loader?: string; id: string; name: string; version: string; blockCount: number; entityCount: number }
+export interface TextureAnimation { ticksPerFrame:number; width?:number; height?:number; frames?:{index:number;time:number}[] }
+export interface LogicRun { ticks:number; trace:{tick:number;pos:Vec3;power?:number}[]; status:string; unsupported:string[] }
+export interface BlockDefinition { animations?:Record<string,TextureAnimation>; name: string; faces: Partial<Record<'up' | 'down' | 'north' | 'south' | 'east' | 'west', string>>; faceTints?: Partial<Record<'up' | 'down' | 'north' | 'south' | 'east' | 'west', string>>; transparent?: boolean; source: string; geometry?: string; facesResolved?: boolean; warning?: string }
 export interface Preview { project: Project; definitions: Record<string, BlockDefinition>; missing: string[] }
-export interface VersionInfo { version: string; available: boolean; recommended?: boolean; resourceVersion?: string | null; resourceMode?: 'exact' | 'shared' | 'missing'; source?: string; note?: string }
+export interface VersionInfo { edition?: 'java'|'bedrock'; loader?: string; version: string; available: boolean; recommended?: boolean; resourceVersion?: string | null; resourceMode?: 'exact' | 'shared' | 'missing'; source?: string; note?: string }
 export interface Status { recommendedVersion?: string; versionPolicy?: 'latest-unless-explicit'; engineReady: boolean; versions: VersionInfo[]; tools: {name: string; description: string; group: string; readOnly: boolean}[] }
 export const blockKey = (b: Pick<Block, 'name' | 'states'>) => b.name + '|' + JSON.stringify(Object.fromEntries(Object.entries(b.states || {}).sort(([a], [c]) => a.localeCompare(c))));
 export const shortName = (name: string) => name.replace(/^minecraft:/, '');

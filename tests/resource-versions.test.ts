@@ -47,7 +47,7 @@ test('missing version resources report unknown and air remains a valid invisible
   const source=await official(f.root,'latest',{stone:{textures:'stone'}});await f.resources.import(LATEST_VERSION,source);
   const old=f.resources.versions().find(v=>v.version==='1.20.12.01')!;assert.equal(old.available,false);assert.equal(old.recommended,false);assert.equal(f.resources.versions().find(v=>v.version===LATEST_VERSION)!.recommended,true);
   assert.equal((await f.resources.availability('1.20.12.01','minecraft:stone')).available,null);
-  const unknown=await f.resources.definition('1.20.12.01','minecraft:stone');assert.equal(unknown.available,null);assert.equal(unknown.version,'1.20.12.01');assert.deepEqual(unknown.faces,{});assert.match(unknown.warning!,/缺少/);
+  const unknown=await f.resources.definition('1.20.12.01','minecraft:stone');assert.equal(unknown.available,null);assert.equal(unknown.version,'1.20.12.01');assert.deepEqual(unknown.faces,{});assert.match(unknown.warning!,/Missing/);
   const air=await f.resources.definition('1.20.12.01','minecraft:air');assert.equal(air.available,true);assert.equal(air.warning,undefined);assert.equal(air.geometry,'empty');assert.deepEqual(air.faces,{});
   await f.resources.definition(LATEST_VERSION,'minecraft:stone');await rm(source,{recursive:true});assert.equal((await f.resources.definition(LATEST_VERSION,'minecraft:stone')).available,null);assert.equal(f.resources.versions().find(v=>v.version===LATEST_VERSION)!.available,false);
  }finally{await rm(f.root,{recursive:true,force:true});}
@@ -66,7 +66,7 @@ test('one official source adapts version layers and shares identical image URLs 
   await f.resources.import(LATEST_VERSION,source);
   const info=f.resources.versions().find(v=>v.version==='1.20.12.01')!;
   assert.equal(info.available,true);assert.equal(info.resourceMode,'shared');assert.equal(info.resourceVersion,LATEST_VERSION);
-  assert.equal(f.resources.sources().length,1);assert.deepEqual(f.resources.sources()[0].targets,[LATEST_VERSION,'1.20.12.01']);
+  assert.equal(f.resources.sources().length,1);assert.deepEqual(f.resources.sources()[0].targets,[LATEST_VERSION,'1.26.0.2','1.20.12.01']);
   const registered=JSON.parse(await readFile(join(f.root,'data/resources.json'),'utf8'));assert.equal(registered.length,1);assert.equal(registered[0].version,LATEST_VERSION);
   const old=await f.resources.search('1.20.12.01');assert.deepEqual(old.blocks.map(b=>b.name),['minecraft:cherry_planks','minecraft:old_patch','minecraft:planks','minecraft:stone']);
   assert.equal(old.resourceVersion,LATEST_VERSION);assert.equal(old.resourceMode,'shared');
@@ -76,7 +76,7 @@ test('one official source adapts version layers and shares identical image URLs 
   assert.equal(previous.faces.up,`/api/textures/${LATEST_VERSION}/vanilla/textures/blocks/stone.png`);
   const image=async(url:string)=>{const [version,...path]=url.slice('/api/textures/'.length).split('/');return f.resources.texture(version,path.join('/'));};
   const a=await image(previous.faces.up!),b=await image(current.faces.up!);assert.strictEqual(a,b);assert.deepEqual(a,png);
-  await assert.rejects(f.resources.texture('1.20.12.01','textures/blocks/stone'),/来源层/);
+  await assert.rejects(f.resources.texture('1.20.12.01','textures/blocks/stone'),/source layer/);
   await assert.rejects(f.resources.texture(LATEST_VERSION,'vanilla/manifest.json'));
   await assert.rejects(f.resources.texture(LATEST_VERSION,'vanilla/textures/../../package.json'));
   // Refreshing the single source must invalidate every target projection and its image cache.
@@ -109,8 +109,8 @@ test('a deliberately supplied exact release takes priority without duplicating a
 
 test('same official directory and explicitly versioned APK cannot be relabelled as another release',async()=>{
  const f=await fixture();try{
-  const source=await official(f.root,'latest',{stone:{textures:'stone'}});await f.resources.import(LATEST_VERSION,source);await assert.rejects(f.resources.import('1.20.12.01',source),/不能冒充/);
-  const apk=join(f.root,'Minecraft_1.26.0.2.apk');await writeFile(apk,'not needed for filename provenance check');await assert.rejects(f.resources.import('1.20.12.01',apk),/不能登记/);
+  const source=await official(f.root,'latest',{stone:{textures:'stone'}});await f.resources.import(LATEST_VERSION,source);await assert.rejects(f.resources.import('1.20.12.01',source),/cannot relabel/);
+  const apk=join(f.root,'Minecraft_1.26.0.2.apk');await writeFile(apk,'not needed for filename provenance check');await assert.rejects(f.resources.import('1.20.12.01',apk),/cannot register/);
   assert.equal((await f.resources.availability('1.20.12.01','minecraft:stone')).available,null);
  }finally{await rm(f.root,{recursive:true,force:true});}
 });
@@ -150,7 +150,7 @@ test('Addon minimum engine versions reject enabling and preserve explicit reason
   assert.deepEqual(info.packs[0].minEngineVersion,[1,26,0]);await manager.setEnabled(p,info.id,true);assert.equal((await manager.availability(p,'workshop:modern'))!.available,true);
   // Existing metadata survives a target-version change but must not activate an incompatible pack.
   p.version='1.20.12.01';const listing=await manager.list(p),status=listing.addons[0];assert.equal(status.enabled,true);assert.equal(status.compatible,false);assert.equal(status.active,false);assert.match(status.compatibilityWarning!,/1\.26\.0/);
-  await assert.rejects(manager.setEnabled(p,info.id,true),/不兼容/);assert.deepEqual(p.metadata.enabledAddons,[info.id]);
+  await assert.rejects(manager.setEnabled(p,info.id,true),/incompatible/);assert.deepEqual(p.metadata.enabledAddons,[info.id]);
   const availability=await manager.availability(p,'workshop:modern');assert.equal(availability!.available,false);assert.match(availability!.reason!,/1\.20\.12\.01/);assert.equal(await manager.availability(p,'workshop:not_defined'),undefined);
   const definition=await manager.definition(p,'workshop:modern');assert.equal(definition!.available,false);assert.deepEqual(definition!.faces,{});assert.ok(definition!.warning);assert.deepEqual(await manager.search(p),[]);
   const output=await manager.exportedFiles(p);assert.equal(output['world_behavior_packs.json'],undefined);assert.ok(!Object.keys(output).some(path=>path.startsWith('behavior_packs/')));const report=JSON.parse(Buffer.from(output['dynamicx/addon-compatibility.json']).toString());assert.equal(report.version,p.version);assert.equal(report.skipped[0].id,info.id);
@@ -162,7 +162,7 @@ test('Addon compatibility compares numerically and excludes incompatible shared 
  const root=await mkdtemp(join(tmpdir(),'dynamicx-addon-texture-version-'));try{
   const manager=new Addons(join(root,'data'));await manager.init();const bp=await addon(root,'legacy',[1,20,12]),rp=await addon(root,'modern_rp',[1,26,0],true),unversioned=await addon(root,'no_minimum',undefined);const b=await manager.import(bp.source),r=await manager.import(rp.source),u=await manager.import(unversioned.source),p=project(LATEST_VERSION);
   await manager.setEnabled(p,b.id,true);await manager.setEnabled(p,r.id,true);assert.equal((await manager.definition(p,'workshop:legacy'))!.warning,undefined);
-  p.version='1.20.12.01';assert.equal((await manager.availability(p,'workshop:legacy'))!.available,true);const legacy=await manager.definition(p,'workshop:legacy');assert.equal(legacy!.available,true);assert.deepEqual(legacy!.faces,{});assert.match(legacy!.warning!,/纹理缺失/);
+  p.version='1.20.12.01';assert.equal((await manager.availability(p,'workshop:legacy'))!.available,true);const legacy=await manager.definition(p,'workshop:legacy');assert.equal(legacy!.available,true);assert.deepEqual(legacy!.faces,{});assert.match(legacy!.warning!,/Missing Addon texture/);
   await manager.setEnabled(p,u.id,true);const list=await manager.list(p);assert.equal(list.addons.find(x=>x.id===b.id)!.compatible,true);assert.equal(list.addons.find(x=>x.id===r.id)!.compatible,false);assert.equal(list.addons.find(x=>x.id===u.id)!.compatible,true);
   const output=await manager.exportedFiles(p);assert.ok(output[`behavior_packs/dynamicx_${bp.uuid}/manifest.json`]);assert.equal(output['world_resource_packs.json'],undefined);assert.ok(!Object.keys(output).some(path=>path.startsWith('resource_packs/')));
  }finally{await rm(root,{recursive:true,force:true});}

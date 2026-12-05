@@ -91,15 +91,33 @@ try{
   assert.ifError(rejected.error);assert.equal(rejected.status,1,rejected.stderr);assert.match(rejected.stderr,/Payload integrity check failed/);assert.equal(rejected.stdout,'');
   assert.deepEqual(await readdir(damagedDir),[filename],'Tampered executable must not create data');
   assert.deepEqual(await readdir(before),[filename],'Protection checks must not create data');
+  const buildInfo=JSON.parse(await readFile(join(root,'dist','build-info.json'),'utf8')),bundledTargets=buildInfo.resources?.targets||[];
+  if(bundledTargets.length){
+    const standalone=join(sandbox,'standalone');await mkdir(standalone);
+    await copyFile(join(before,filename),join(standalone,filename));await chmod(standalone+'/'+filename,0o755);
+    const bundledPort=await freePort(),bundled=await start(standalone,bundledPort);
+    const bundledStatus=await(await get(bundled.base,'/api/status')).json();
+    for(const target of bundledTargets){
+      const entry=bundledStatus.versions.find(v=>v.version===target);
+      assert.equal(entry?.available,true,`Bundled resource target ${target} must activate without external resource folders`);
+      const project=await tool(bundled.client,'project_create',{name:`Bundled ${target}`,version:target});
+      const stone=await tool(bundled.client,'resource_block',{projectId:project.projectId,name:'minecraft:stone'});
+      assert.equal(stone.available,true);assert.equal(Object.keys(stone.faces||{}).length,6,`Bundled ${target} stone must resolve six faces`);
+      assert((await(await get(bundled.base,stone.faces.up)).arrayBuffer()).byteLength>0);
+    }
+    await stop();
+    const standaloneWritten=await files(join(standalone,'.dynamicx'));
+    assert(!standaloneWritten.some(path=>/\.(wasm|[cm]?js|html|node|exe)$/i.test(path)),'Bundled resource extraction must not extract runtime code');
+  }
   await createSyntheticTestRoot(before);
 
   const port=await freePort();let {client,base}=await start(before,port);
   const status=await(await get(base,'/api/status')).json();
   assert.equal(status.name,'dynamicx');assert.equal(status.version,version);assert.equal(status.embedded,true);assert.equal(status.data,join(before,'.dynamicx'));
-  assert.equal((await client.listTools()).tools.length,55);
+  assert.equal((await client.listTools()).tools.length,57);
   if(process.platform!=='win32'){
     process.kill(connection.transport.pid,'SIGUSR1');await delay(250);
-    assert.equal((await client.listTools()).tools.length,55);assert.doesNotMatch(logs,/Debugger listening/);
+    assert.equal((await client.listTools()).tools.length,57);assert.doesNotMatch(logs,/Debugger listening/);
   }
   assert((await client.readResource({uri:'dynamicx://guide'})).contents.length>0);
   const html=await(await get(base,'/')).text();assert.match(html,/<title>DynamicX/);
@@ -107,7 +125,7 @@ try{
   assert.equal((await fetch(base+'/assets/missing.js')).status,404);
 
   const created=await tool(client,'project_create',{name:'Portable 验收'}),projectId=created.projectId;
-  assert.equal(created.version,'1.26.0.2');
+  assert.equal(created.version,'1.26.62.1');
   await tool(client,'shape_box',{projectId,from:[0,0,0],to:[3,3,3],hollow:true,block:{name:'minecraft:stone'}});
   await tool(client,'block_set',{projectId,pos:[5,0,0],block:{name:'minecraft:chest',states:{facing_direction:2}}});
   await tool(client,'nbt_container',{projectId,pos:[5,0,0],items:[{slot:0,name:'minecraft:diamond',count:4}]});
@@ -143,6 +161,6 @@ try{
   assert.deepEqual(await readdir(cwd),[],'Changing CWD must not relocate application data');
   const written=await files(join(after,'.dynamicx'));
   assert(written.length>0);assert(!written.some(path=>/\.(wasm|[cm]?js|html|node|exe)$/i.test(path)),'Embedded runtime, engine and UI must not be extracted');
-  console.log(JSON.stringify({passed:true,platform:process.platform,arch:process.arch,version,checks:['single executable','embedded UI and logo','MCP 55 tools','Rust Wasm edits and NBT','structure and LevelDB world export','executable-relative data','whole-directory move','shared version resources','persistent assets and references','no runtime extraction','complete embedded license notices','rejected payload tampering','ignored NODE_OPTIONS preload and inspector','rejected inspector CLI'],resources:'synthetic test fixtures only'},null,2));
+  console.log(JSON.stringify({passed:true,platform:process.platform,arch:process.arch,version,checks:['single executable','embedded UI and logo','MCP 57 tools','Rust Wasm edits and NBT','structure and LevelDB world export','executable-relative data','whole-directory move','shared version resources','persistent assets and references','no runtime extraction','complete embedded license notices','rejected payload tampering','ignored NODE_OPTIONS preload and inspector','rejected inspector CLI',...(bundledTargets.length?['embedded resource bundle cold start'] : [])],resources:bundledTargets.length?{syntheticFixtures:true,bundledTargets}:'synthetic test fixtures only'},null,2));
 }catch(error){console.error(logs);console.error(error);process.exitCode=1;}
 finally{await stop();await rm(sandbox,{recursive:true,force:true,maxRetries:5,retryDelay:100});}

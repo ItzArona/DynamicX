@@ -242,7 +242,7 @@ export async function generateLegalNotices(root,workDir){
   const registryRoot=join(cargoRoot,'registry/src');
   const registryDirectories=existsSync(registryRoot)?(await readdir(registryRoot,{withFileTypes:true})).filter(entry=>entry.isDirectory()).map(entry=>join(registryRoot,entry.name)):[];
   const sections=await Promise.all([nodeNotices(cache),npmNotices(root),rustDependencies(root,cache,registryDirectories),rustStandardLibrary(root,cache,targetDir,registryDirectories)]);
-  const notices=Buffer.from('DynamicX third-party notices\n\nThird-party components retain their original ownership and license terms.\nThe proprietary DynamicX LICENSE does not replace or restrict those terms.\nMinecraft/Mojang resources are supplied by the user and are not included in this distribution.\n\nOriginal license and notice bodies follow in full. Dependency sets are conservative;\nnot every listed module is necessarily retained by the bundler or linker.\n'+sections.join(''));
+  const notices=Buffer.from('DynamicX third-party notices\n\nThird-party components retain their original ownership and license terms.\nThe proprietary DynamicX LICENSE does not replace or restrict those terms.\nMinecraft/Mojang resources remain separately owned. Optional resource bundles are supplied by the builder; inclusion grants no redistribution license. See build-info.json for embedded resource targets.\n\nOriginal license and notice bodies follow in full. Dependency sets are conservative;\nnot every listed module is necessarily retained by the bundler or linker.\n'+sections.join(''));
   await mkdir(workDir,{recursive:true});await writeFile(join(workDir,'LICENSE'),license);await writeFile(join(workDir,'THIRD-PARTY-NOTICES.txt'),notices);
   return {license,notices};
 }

@@ -1,10 +1,11 @@
+import { testTarget, nativeEngine } from './support/environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-const root=process.cwd(),wasmPath=join(root,'target/wasm32-unknown-unknown/release/dynamicx_engine.wasm');
+const root=process.cwd(),wasmPath=join(testTarget,'wasm32-unknown-unknown/release/dynamicx_engine.wasm');
 interface Abi {
   memory:WebAssembly.Memory;
   abi_version():number;
@@ -44,7 +45,7 @@ test('Wasm and native NDJSON execute the same geometry, NBT, terrain and Bedrock
  const level=run('export_level');const levelBytes=Buffer.from(level.result.base64,'base64');assert.equal(levelBytes.readUInt32LE(4),levelBytes.length-8);
  const imported=call(abi,{id:'import',op:'import_structure',project:project(),args:{base64:exported.result.base64,origin:[20,30,40]}});assert.equal(imported.ok,true);assert.equal(imported.project.blocks.length,p.blocks.length);assert(imported.project.blocks.some((b:any)=>b.nbt?.Items));
  const failure=call(abi,{id:'oversized',op:'block_fill',project:p,args:{from:[0,0,0],to:[999,999,999],block:{name:'minecraft:stone'}}});assert.equal(failure.ok,false);assert.equal(failure.project,undefined);
- const native=execFileSync(join(root,'target/debug/dynamicx-engine'+(process.platform==='win32'?'.exe':'')),[],{input:requests.map(r=>JSON.stringify(r)).join('\n')+'\n',maxBuffer:16*1024*1024}).toString().trim().split('\n').map(line=>JSON.parse(line));
+ const native=execFileSync(nativeEngine,[],{input:requests.map(r=>JSON.stringify(r)).join('\n')+'\n',maxBuffer:16*1024*1024}).toString().trim().split('\n').map(line=>JSON.parse(line));
  assert.deepEqual(native,answers,'native and Wasm must have byte-semantic identical JSON results');
 });
 
@@ -53,4 +54,15 @@ test('Wasm handles a growing input memory view and preserves caller project on f
  new Uint8Array(abi.memory.buffer,pointer,bytes.length).set(bytes);const result=response(abi,abi.run(pointer,bytes.length));assert.equal(result.ok,true);assert.equal(result.result.blockCount,0);assert.equal(abi.dealloc(pointer,bytes.length),1);assert(abi.memory.buffer.byteLength>before.byteLength);
  const invalid=call(abi,{op:'nbt_set',project:project(),args:{pos:[0,0,0],nbt:{bad:{type:'long',value:'9223372036854775808'}}}});assert.equal(invalid.ok,false);assert.match(invalid.error,/integer/);assert.equal(invalid.project,undefined);
  assert.equal(call(abi,{op:'project_stats',project:project()}).result.blockCount,0);
+});
+
+test('Java targets retain native/Wasm geometry parity and cannot enter the Bedrock codec',async()=>{
+ const abi=await instance();
+ for(const version of ['1.20.1','1.21.1']){
+  const p={...project(),version,blocks:[{pos:[0,0,0],name:'minecraft:oak_stairs',states:{facing:'north',half:'bottom',shape:'inner_left'}}]};
+  const request={id:'java-rotate',op:'region_rotate',project:p,args:{from:[0,0,0],to:[0,0,0],degrees:90}};
+  const wasm=call(abi,request);assert.equal(wasm.ok,true);assert.equal(wasm.project.blocks[0].states.facing,'east');
+  const native=JSON.parse(execFileSync(nativeEngine,[],{input:JSON.stringify(request)+'\n'}).toString());assert.deepEqual(wasm,native);
+  const rejected=call(abi,{op:'export_structure',project:p,args:{}});assert.equal(rejected.ok,false);assert.match(rejected.error,/Java codec/);
+ }
 });

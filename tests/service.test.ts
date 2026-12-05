@@ -48,7 +48,7 @@ test('sparse world export is not restricted by the optional dense structure back
   const output=(await s.call('export_world',{projectId})).result,files=unzipSync(await readFile(output.path));
   assert.equal(output.chunkCount,2);assert(files['db/000002.log']);assert(!files['dynamicx/structure.mcstructure']);
   assert.equal(JSON.parse(Buffer.from(files['dynamicx/project.json']).toString()).blocks.length,2);
-  assert(output.notes.some((n:string)=>n.includes('省略密集结构备份')));
+  assert(output.notes.some((n:string)=>n.includes('dense structure backup omitted')));
  }finally{await f.close();}
 });
 
@@ -65,20 +65,20 @@ test('HTTP rejects foreign sites and mutations without session token',{timeout:1
 test(`${resourceDescription}: exact and shared source layers preserve bytes without copies`,{timeout:120000},async()=>{
  const f=await fixture();try{const r=f.service.resources;assert(r.versions().find(x=>x.version==='1.26.0.2')!.available);
   const d=await r.definition('1.26.0.2','minecraft:stone');assert.equal(Object.keys(d.faces).length,6);
-  const texture=await r.texture('1.26.0.2','vanilla_1.21.90/textures/blocks/stone.png');const original=await readFile(resourceFile('vanilla_1.21.90/textures/blocks/stone.png'));assert.deepEqual(texture,original);
+  const texture=await r.texture('1.26.62.1','vanilla_1.21.90/textures/blocks/stone.png');const original=await readFile(resourceFile('vanilla_1.21.90/textures/blocks/stone.png'));assert.deepEqual(texture,original);
   const old=await r.definition('1.20.12.01','minecraft:stone');assert.equal(old.available,true);assert.equal(Object.keys(old.faces).length,6);
-  assert.equal(old.resourceMode,'shared');assert.equal(old.resourceVersion,'1.26.0.2');
-  const oldBytes=await r.texture('1.26.0.2','vanilla/textures/blocks/stone.png');
+  assert.equal(old.resourceMode,'shared');assert.equal(old.resourceVersion,'1.26.62.1');
+  const oldBytes=await r.texture('1.26.62.1','vanilla/textures/blocks/stone.png');
   assert.deepEqual(oldBytes,await readFile(resourceFile('vanilla/textures/blocks/stone.png')));
   for(const definition of [d,old]){
     const url=definition.faces.up!,parts=url.slice('/api/textures/'.length).split('/'),sourceVersion=parts.shift()!,layerPath=parts.join('/');
-    assert.equal(sourceVersion,'1.26.0.2');assert.match(layerPath,/^vanilla(?:_[\d.]+)?\/textures\/blocks\/stone\.png$/);
+    assert.equal(sourceVersion,'1.26.62.1');assert.match(layerPath,/^vanilla(?:_[\d.]+)?\/textures\/blocks\/stone\.png$/);
     assert.deepEqual(await r.texture(sourceVersion,layerPath),await readFile(resourceFile(layerPath)));
   }
   const oldCherry=await r.definition('1.20.12.01','minecraft:cherry_planks');
-  assert.match(oldCherry.faces.up!,/^\/api\/textures\/1\.26\.0\.2\/vanilla_1\.20\.0\//);
+  assert.match(oldCherry.faces.up!,/^\/api\/textures\/1\.26\.62\.1\/vanilla_1\.20\.0\//);
   assert.equal((await r.availability('1.20.12.01','minecraft:copper_bulb')).available,false);
-  await assert.rejects(r.texture('1.26.0.2','../../package.json'));
+  await assert.rejects(r.texture('1.26.62.1','../../package.json'));
   const absent=await r.definition('1.26.0.2','minecraft:nonexistent_block');assert(absent.warning);assert.deepEqual(absent.faces,{});
   // Official blocks.json still spells some renderer keys in camelCase (e.g. seaLantern).
   const lantern=await r.definition('1.26.0.2','minecraft:sea_lantern');assert.equal(lantern.available,true);assert.equal(Object.keys(lantern.faces).length,6);

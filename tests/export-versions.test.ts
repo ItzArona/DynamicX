@@ -63,11 +63,12 @@ test('shared preview source does not change target .mcstructure/.mcworld version
   const data=await mkdtemp(join(tmpdir(),'dynamicx-export-versions-')),service=new Service(testRoot,data,19486);await service.init();
   try{
     for(const target of [
+      {version:'1.26.62.1',mode:'exact',palette:18168865,network:2225,release:[1,26,62,1,0],chunk:42},
       {version:'1.20.12.01',mode:'shared',palette:18090528,network:594,release:[1,20,12,1,0],chunk:40},
-      {version:'1.26.0.2',mode:'exact',palette:18168865,network:924,release:[1,26,0,2,0],chunk:42},
+      {version:'1.26.0.2',mode:'shared',palette:18168865,network:924,release:[1,26,0,2,0],chunk:42},
     ]){
       const created=await service.call('project_create',{name:'导出版本 '+target.version,version:target.version}),projectId=created.project.id;
-      assert.equal(created.versionInfo.resourceVersion,'1.26.0.2');assert.equal(created.versionInfo.resourceMode,target.mode);
+      assert.equal(created.versionInfo.resourceVersion,'1.26.62.1');assert.equal(created.versionInfo.resourceMode,target.mode);
       await service.call('block_batch',{projectId,blocks:[{pos:[0,4,0],name:'minecraft:stone'},{pos:[1,4,0],name:'minecraft:cherry_planks'}]});
       const exported=(await service.call('export_structure',{projectId})).result,structure=decode(await readFile(exported.path));
       assert.equal(structure.format_version,1);assert.deepEqual(structure.size,[2,1,1]);
@@ -83,6 +84,6 @@ test('shared preview source does not change target .mcstructure/.mcworld version
       assert.equal(JSON.parse(Buffer.from(archive['dynamicx/project.json']).toString()).version,target.version);assert.equal((await service.store.get(projectId)).version,target.version);
       assert(!Object.keys(archive).some(name=>name.startsWith('resource_packs/')),'official preview textures are not copied into world exports');
     }
-    assert.deepEqual(JSON.parse(await readFile(join(data,'resources.json'),'utf8')).map((r:any)=>r.version),['1.26.0.2']);
+    assert.deepEqual(JSON.parse(await readFile(join(data,'resources.json'),'utf8')).map((r:any)=>r.version),['1.26.62.1']);
   }finally{service.close();await rm(data,{recursive:true,force:true});}
 });

@@ -46,6 +46,9 @@ pub fn version(v: &str) -> i32 {
     }
 }
 pub fn export(p: &Project, args: &Value) -> Result<Value, String> {
+    if ["1.20.1", "1.21.1"].contains(&p.version.as_str()) {
+        return Err("Java structures/worlds require the Java codec, not Bedrock NBT".into());
+    }
     let bounds = match (args.get("from"), args.get("to")) {
         (Some(a), Some(b)) => model::region(
             serde_json::from_value(a.clone()).map_err(|_| "invalid from")?,
@@ -152,6 +155,9 @@ pub fn export(p: &Project, args: &Value) -> Result<Value, String> {
     )
 }
 pub fn import(p: &mut Project, args: &Value) -> Result<Value, String> {
+    if ["1.20.1", "1.21.1"].contains(&p.version.as_str()) {
+        return Err("Java structures/worlds require the Java codec, not Bedrock NBT".into());
+    }
     let b64 = args["base64"].as_str().ok_or("base64 required")?;
     if b64.len() > 128 * 1024 * 1024 {
         return Err("structure too large".into());
@@ -301,6 +307,9 @@ pub fn import(p: &mut Project, args: &Value) -> Result<Value, String> {
     Ok(json!({"importedBlocks":count,"importedEntities":entity_count,"size":size}))
 }
 pub fn level(p: &Project, args: &Value) -> Result<Value, String> {
+    if ["1.20.1", "1.21.1"].contains(&p.version.as_str()) {
+        return Err("Java structures/worlds require the Java codec, not Bedrock NBT".into());
+    }
     let spawn: Pos = args
         .get("spawn")
         .map(|v| serde_json::from_value(v.clone()).map_err(|_| "invalid spawn"))
@@ -310,6 +319,8 @@ pub fn level(p: &Project, args: &Value) -> Result<Value, String> {
     let name = args["name"].as_str().unwrap_or(&p.name);
     let target = if p.version == "1.20.12.01" {
         vec![1, 20, 12, 1, 0]
+    } else if p.version == "1.26.62.1" {
+        vec![1, 26, 62, 1, 0]
     } else {
         vec![1, 26, 0, 2, 0]
     };
@@ -318,7 +329,13 @@ pub fn level(p: &Project, args: &Value) -> Result<Value, String> {
         ("StorageVersion", Tag::int(10)),
         (
             "NetworkVersion",
-            Tag::int(if p.version == "1.20.12.01" { 594 } else { 924 }),
+            Tag::int(if p.version == "1.20.12.01" {
+                594
+            } else if p.version == "1.26.62.1" {
+                2225
+            } else {
+                924
+            }),
         ),
         ("Generator", Tag::int(2)),
         (

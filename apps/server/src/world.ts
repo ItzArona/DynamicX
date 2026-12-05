@@ -4,11 +4,11 @@ import { blockKey,type Block,type Entity,type Project,type Tag,type Vec3 } from 
 const i32=(x:number)=>{const b=Buffer.alloc(4);b.writeInt32LE(x);return b;};
 const u32=(x:number)=>{const b=Buffer.alloc(4);b.writeUInt32LE(x>>>0);return b;};
 const i64=(x:bigint)=>{const b=Buffer.alloc(8);b.writeBigInt64LE(x);return b;};
-const string=(x:string)=>{const s=Buffer.from(x),len=Buffer.alloc(2);if(s.length>65535)throw new Error('NBT 字符串太长');len.writeUInt16LE(s.length);return Buffer.concat([len,s]);};
+const string=(x:string)=>{const s=Buffer.from(x),len=Buffer.alloc(2);if(s.length>65535)throw new Error('NBT string too long');len.writeUInt16LE(s.length);return Buffer.concat([len,s]);};
 const tagIds:Record<string,number>={byte:1,short:2,int:3,long:4,float:5,double:6,byteArray:7,string:8,list:9,compound:10,intArray:11,longArray:12};
 export function nbtRoot(value:Record<string,Tag>):Buffer{return Buffer.concat([Buffer.from([10,0,0]),payload({type:'compound',value})]);}
 function payload(t:Tag,depth=0):Buffer{
-  if(depth>64)throw new Error('NBT 嵌套过深');
+  if(depth>64)throw new Error('NBT nesting too deep');
   const v=t.value;
   switch(t.type){
     case 'byte':{const b=Buffer.alloc(1);b.writeInt8(Number(v));return b;}
@@ -18,12 +18,12 @@ function payload(t:Tag,depth=0):Buffer{
     case 'float':{const b=Buffer.alloc(4);b.writeFloatLE(v);return b;}
     case 'double':{const b=Buffer.alloc(8);b.writeDoubleLE(v);return b;}
     case 'string':return string(v);
-    case 'compound':return Buffer.concat([...Object.entries(v as Record<string,Tag>).map(([k,t])=>{if(!tagIds[t.type])throw new Error('未知 NBT 类型');return Buffer.concat([Buffer.from([tagIds[t.type]]),string(k),payload(t,depth+1)]);}),Buffer.from([0])]);
-    case 'list':{const type=v[0]?.type;if(v.some((t:Tag)=>t.type!==type))throw new Error('NBT list 必须同类型');return Buffer.concat([Buffer.from([type?tagIds[type]:0]),i32(v.length),...v.map((t:Tag)=>payload(t,depth+1))]);}
+    case 'compound':return Buffer.concat([...Object.entries(v as Record<string,Tag>).map(([k,t])=>{if(!tagIds[t.type])throw new Error('Unknown NBT type');return Buffer.concat([Buffer.from([tagIds[t.type]]),string(k),payload(t,depth+1)]);}),Buffer.from([0])]);
+    case 'list':{const type=v[0]?.type;if(v.some((t:Tag)=>t.type!==type))throw new Error('NBT list must be homogeneous');return Buffer.concat([Buffer.from([type?tagIds[type]:0]),i32(v.length),...v.map((t:Tag)=>payload(t,depth+1))]);}
     case 'byteArray':return Buffer.concat([i32(v.length),Buffer.from(v)]);
     case 'intArray':return Buffer.concat([i32(v.length),...v.map(i32)]);
     case 'longArray':return Buffer.concat([i32(v.length),...v.map((x:string|number)=>i64(BigInt(x)))]);
-    default:throw new Error('未知 NBT 类型 '+t.type);
+    default:throw new Error('Unknown NBT type '+t.type);
   }
 }
 export const tag=(type:string,value:any):Tag=>({type,value});
@@ -62,13 +62,13 @@ const chunkKey=(cx:number,cz:number,type:number,sy?:number)=>Buffer.concat([i32(
 function blockEntity(b:Block){return nbtRoot({...b.nbt,x:tag('int',b.pos[0]),y:tag('int',b.pos[1]),z:tag('int',b.pos[2])});}
 function entityNbt(e:Entity,uid:bigint){return nbtRoot({...e.nbt,identifier:tag('string',e.identifier),UniqueID:tag('long',uid.toString()),Pos:tag('list',e.pos.map(n=>tag('float',n))),Motion:e.nbt?.Motion||tag('list',[0,0,0].map(n=>tag('float',n))),Rotation:e.nbt?.Rotation||tag('list',[0,0].map(n=>tag('float',n))),OnGround:tag('byte',1)});}
 export function exportWorld(project:Project,level:Buffer,structure:Buffer|null,includeEntities:boolean,addonFiles:Record<string,Uint8Array>={}){
-  if(project.blocks.some(b=>b.pos[1]<-64||b.pos[1]>319))throw new Error('.mcworld 的主世界高度必须在 -64..319 之间；可用 region_move 移动建筑');
-  if(includeEntities&&project.entities.some(e=>e.pos[1]<-64||e.pos[1]>319))throw new Error('实体位置超出世界高度');
+  if(project.blocks.some(b=>b.pos[1]<-64||b.pos[1]>319))throw new Error('.mcworld Overworld Y must be in -64..319; use region_move to reposition the build');
+  if(includeEntities&&project.entities.some(e=>e.pos[1]<-64||e.pos[1]>319))throw new Error('Entity position outside world height');
   const chunks=new Map<string,{cx:number;cz:number;blocks:Block[];entities:Entity[]}>();
   const ensure=(pos:Vec3)=>{const cx=Math.floor(pos[0]/16),cz=Math.floor(pos[2]/16),key=cx+','+cz;if(!chunks.has(key))chunks.set(key,{cx,cz,blocks:[],entities:[]});return chunks.get(key)!;};
   for(const b of project.blocks)ensure(b.pos).blocks.push(b);
   if(includeEntities)for(const e of project.entities)ensure(e.pos).entities.push(e);
-  if(chunks.size>4096)throw new Error('世界导出最多支持 4096 个非空区块；请拆分项目');
+  if(chunks.size>4096)throw new Error('World export supports at most 4096 occupied chunks; split the project');
   const entries:{key:Buffer;value:Buffer}[]=[];let nextId=1n;
   for(const {cx,cz,blocks,entities} of chunks.values()){
     const put=(type:number,value:Buffer,sy?:number)=>entries.push({key:chunkKey(cx,cz,type,sy),value});
@@ -82,9 +82,9 @@ export function exportWorld(project:Project,level:Buffer,structure:Buffer|null,i
     const tileEntities=blocks.filter(b=>b.nbt&&Object.keys(b.nbt).length);if(tileEntities.length)put(0x31,Buffer.concat(tileEntities.map(blockEntity)));
     if(entities.length){const ids:Buffer[]=[];for(const e of entities){const uid=nextId++,key=i64(uid);ids.push(key);entries.push({key:Buffer.concat([Buffer.from('actorprefix'),key]),value:entityNbt(e,uid)});}entries.push({key:Buffer.concat([Buffer.from('digp'),i32(cx),i32(cz)]),value:Buffer.concat(ids)});}
   }
-  const backupNote=structure?'包含 .mcstructure 备份和完整项目 JSON。':'建筑边界超过 400 万格，省略密集结构备份；完整建筑仍保存在区块数据库和项目 JSON 中。';
-  const readme=`DynamicX 导出: ${project.name}\n目标 Minecraft Bedrock: ${project.version}\n含原生 LevelDB v9 子区块、方块实体和 level.dat。\n${backupNote}\n此环境未运行官方 Minecraft，请导入目标版本后验证游戏逻辑。\n实体: ${includeEntities?'已按参数包含；用户授权由对话确认':'已排除'}\n`;
+  const backupNote=structure?'Includes a .mcstructure backup and complete project JSON.':'Bounds exceed 4000000 cells; dense structure backup omitted. Complete build remains in the chunk database and project JSON.';
+  const readme=`DynamicX export: ${project.name}\nTarget Minecraft Bedrock: ${project.version}\nContains native LevelDB v9 subchunks, block entities and level.dat.\n${backupNote}\nThe official game was not run here; import into the target release and validate behavior.\nEntities: ${includeEntities?'included as requested; authorization must be confirmed in conversation':'excluded'}\n`;
   const files:Record<string,Uint8Array>={...addonFiles,...leveldbFiles(entries),'level.dat':level,'levelname.txt':strToU8(project.name),'dynamicx/project.json':strToU8(JSON.stringify({...project,entities:includeEntities?project.entities:[]})),'dynamicx/README.txt':strToU8(readme)};
   if(structure)files['dynamicx/structure.mcstructure']=structure;
-  return {bytes:Buffer.from(zipSync(files,{level:6})),chunkCount:chunks.size,recordCount:entries.length,notes:['文件结构已按 Bedrock 格式写入；仍需在目标版本 Minecraft 中验收。','不支持第二层流体方块；项目使用单层方块模型。',backupNote]};
+  return {bytes:Buffer.from(zipSync(files,{level:6})),chunkCount:chunks.size,recordCount:entries.length,notes:['Written in Bedrock format; validate in the target Minecraft version.','Secondary fluid layers are unsupported; the project uses a single-layer block model.',backupNote]};
 }

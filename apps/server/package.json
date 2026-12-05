@@ -1,6 +1,21 @@
 {
-  "name":"@dynamicx/server", "version":"0.1.0", "private":true,"license":"UNLICENSED","type":"module",
-  "scripts":{"build":"tsc -p tsconfig.json"},
-  "dependencies":{"@modelcontextprotocol/sdk":"^1.32.2","fflate":"^0.8.2","jsonc-parser":"^3.3.1","yauzl":"^3.2.0","zod":"^3.25.0"},
-  "devDependencies":{"@types/yauzl":"^2.10.3"}
+  "name": "@dynamicx/server",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "fflate": "^0.8.2",
+    "jsonc-parser": "^3.3.1",
+    "smol-toml": "^1.9.1",
+    "yauzl": "^3.2.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/yauzl": "^2.10.3"
+  }
 }

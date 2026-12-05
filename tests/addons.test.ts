@@ -44,9 +44,9 @@ test('unsupported custom geometry and Molang never silently render a cube',async
 
 test('rejects ZIP traversal and local symlinks; texture endpoint cannot read arbitrary files',async()=>{
  const f=await fixture();try{
-  const archive=join(f.root,'bad.mcaddon');await writeFile(archive,zipSync({'../escaped.txt':Buffer.from('bad')}));await assert.rejects(f.addons.import(archive),/relative path|路径/);
-  const link=join(f.source,'RP/linked-pack');await symlink(join(f.source,'BP'),link,process.platform==='win32'?'junction':'dir');await assert.rejects(f.addons.import(f.source),/符号链接/);await rm(link);
-  const info=await f.addons.import(f.source);await assert.rejects(f.addons.texture(info.id,'0/../../registry.json'),/路径/);await assert.rejects(f.addons.texture(info.id,'0/manifest.json'),/路径/);
+  const archive=join(f.root,'bad.mcaddon');await writeFile(archive,zipSync({'../escaped.txt':Buffer.from('bad')}));await assert.rejects(f.addons.import(archive),/relative path|path/);
+  const link=join(f.source,'RP/linked-pack');await symlink(join(f.source,'BP'),link,process.platform==='win32'?'junction':'dir');await assert.rejects(f.addons.import(f.source),/symbolic links/);await rm(link);
+  const info=await f.addons.import(f.source);await assert.rejects(f.addons.texture(info.id,'0/../../registry.json'),/path/);await assert.rejects(f.addons.texture(info.id,'0/manifest.json'),/path/);
   assert.equal((await f.addons.list(project())).addons.length,1);
  }finally{await rm(f.root,{recursive:true,force:true});}
 });

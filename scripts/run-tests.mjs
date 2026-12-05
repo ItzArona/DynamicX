@@ -9,9 +9,9 @@ import { createSyntheticTestRoot } from '../tests/support/synthetic-resources.mj
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const flags=new Set(process.argv.slice(2));
 if([...flags].some(flag=>flag!=='--local'))throw new Error('Usage: node scripts/run-tests.mjs [--local]');
-const env={...process.env,CARGO_TARGET_DIR:join(root,'target')};
+const env={...process.env,CARGO_TARGET_DIR:resolve(root,process.env.CARGO_TARGET_DIR||'target')};
 // CI must not inherit a developer's runtime paths, server, or engine override.
-for(const key of ['DYNAMICX_RESOURCES','DYNAMICX_ENGINE','DYNAMICX_ENGINE_WASM','DYNAMICX_DATA','DYNAMICX_PORT'])delete env[key];
+for(const key of ['DYNAMICX_RESOURCES','DYNAMICX_JAVA_RESOURCES','DYNAMICX_ENGINE','DYNAMICX_ENGINE_WASM','DYNAMICX_DATA','DYNAMICX_PORT'])delete env[key];
 let generatedRoot;
 async function run(command,args){await new Promise((ok,bad)=>{const child=spawn(command,args,{cwd:root,env,stdio:'inherit'});child.on('error',bad);child.on('exit',(code,signal)=>code===0?ok():bad(new Error(`${command} failed (${signal||code})`)));});}
 try{

@@ -1,3 +1,4 @@
+import { collectResourceBundle } from './resource-bundle.mjs';
 import { build } from 'esbuild';
 import { inject } from 'postject';
 import { readFile, writeFile, copyFile, mkdir, readdir, chmod, rename, rm } from 'node:fs/promises';
@@ -16,6 +17,7 @@ const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
 // before the authenticated loader can reject them.
 if (nodeMajor < 24 || (nodeMajor === 24 && nodeMinor < 7)) throw new Error('Protected builds require Node.js 24.7.0 or newer');
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
+const flags=process.argv.slice(2);if(flags.length&&!(flags.length===2&&flags[0]==='--resource-config'))throw new Error('Usage: build-binary.mjs [--resource-config config.json]');
 const out = join(root, 'dist'), work = join(root, 'target/sea'), web = join(root, 'apps/web/dist');
 function run(command, args) {
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit' });
@@ -26,7 +28,7 @@ await mkdir(work, { recursive: true });
 await mkdir(out, { recursive: true });
 const legal = await generateLegalNotices(root, work);
 const files = new Map([
-  ['engine.wasm', stripWasmCustomSections(await readFile(join(root, 'target/wasm32-unknown-unknown/release/dynamicx_engine.wasm')))],
+  ['engine.wasm', stripWasmCustomSections(await readFile(join(resolve(root,process.env.CARGO_TARGET_DIR||'target'), 'wasm32-unknown-unknown/release/dynamicx_engine.wasm')))],
   ['legal/LICENSE', legal.license], ['legal/THIRD-PARTY-NOTICES.txt', legal.notices],
 ]);
 async function collect(directory) {
@@ -47,6 +49,8 @@ async function collect(directory) {
   }
 }
 await collect(web);
+let resourceInfo;
+if(flags.length){const bundle=await collectResourceBundle(resolve(flags[1]));files.set('resources/bundle.zip',bundle.bytes);resourceInfo=bundle.info;}
 if (!files.has('web/index.html')) throw new Error('Build the WebUI before packaging');
 const settings = { bundle: true, platform: 'node', mainFields: ['module', 'main'], target: 'node24', format: 'cjs', minify: true, legalComments: 'eof', write: false };
 const application = await build({ ...settings, entryPoints: [join(root, 'apps/server/src/index.ts')], define: { 'import.meta.url': '"file:///dynamicx/embedded/index.js"' } });
@@ -86,7 +90,7 @@ try {
   const manifest = {
     name: 'DynamicX', version: JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version,
     platform: process.platform, arch: process.arch, node: process.version, bytes: bytes.length, sha256: sum,
-    engine: 'Rust WebAssembly', embeddedAssets: files.size,
+    engine: 'Rust WebAssembly', embeddedAssets: files.size, resources: resourceInfo || null,
     protection: { format: 1, encryption: 'AES-256-GCM', signature: 'Ed25519', javascript: 'obfuscated', wasm: 'custom-sections-stripped', sourceMaps: false },
   };
   await writeFile(join(out, 'build-info.json'), JSON.stringify(manifest, null, 2) + '\n');

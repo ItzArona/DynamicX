@@ -40,7 +40,7 @@ npm run typecheck
 npm run test:ci
 ```
 
-`test:ci` 依次运行 Rust 测试、构建原生与 Wasm 引擎、执行 TypeScript 测试。它使用可公开分发的合成资源，验证解析、版本隔离、格式和协议，不验证官方材质的视觉效果。资源隔离方式见 [tests/support/README.md](../tests/support/README.md)。
+`test:ci` 依次运行 Rust 测试、构建原生与 Wasm 引擎、执行 TypeScript 测试（支持通过 `CARGO_TARGET_DIR` 隔离构建输出，避免 Windows 上已运行的原生引擎占用默认 `target/`）。它使用可公开分发的合成资源（含 `vanilla_1.26.62` 分层），验证解析、版本隔离、大型项目分页/批处理、`.brarchive` 解包、动画/轨道路径、资源包去重解包、格式和协议，不验证官方材质的视觉效果。资源隔离方式见 [tests/support/README.md](../tests/support/README.md)。
 
 开发机有官方资源时可执行 `npm test`。两种模式共用测试集，涵盖失败后不提交项目、撤销与重做、版本资源隔离、独立 NBT / LevelDB 解码，以及原生与 Wasm 引擎结果一致性。引擎故障测试同时覆盖立即重试和旧实例迟到事件，避免并发请求被错误清理。
 
@@ -51,7 +51,7 @@ npm run build:binary
 npm run test:binary
 ```
 
-`test:binary` 仅复制可执行文件到临时目录，从无关工作目录启动 MCP 和内嵌 WebUI，并检查编辑、导出、数据目录和整目录搬迁。该检查能发现对源码、node_modules 或外部引擎文件的意外依赖。平台构建差异见[打包文档](PACKAGING.md)。
+`test:binary` 仅复制可执行文件到临时目录，从无关工作目录启动 MCP 和内嵌 WebUI，并检查 57 个工具、编辑、导出、数据目录和整目录搬迁；若 `dist/build-info.json` 声明内嵌了 `--resource-config` 资源包，还会在无外部资源目录的独立沙盒中验证冷启动自动解包与目标版本材质加载。该检查能发现对源码、node_modules 或外部引擎文件的意外依赖。平台构建差异见[打包文档](PACKAGING.md)。
 
 ## 浏览器与游戏验收
 
@@ -79,14 +79,14 @@ cargo run -p dynamicx-engine --example verify_leveldb -- /temporary/world-copy/d
 
 ## 目录与职责
 
-| 目录 | 职责 |
-| --- | --- |
-| `crates/engine` | 原生 / Wasm 共用的 Rust 几何、地形、NBT 和结构操作 |
-| `apps/server/src` | MCP、HTTP、存储、资源、Addon、dry-run 和世界导出 |
-| `apps/web/src` | 官方纹理预览、人类标记和只读检查 |
-| `tests` | 协议、格式、资源版本、UI 可见性及引擎测试 |
-| `scripts` | Wasm、SEA 打包、配置和冒烟检查 |
-| `.github/workflows` | 源码检查与原生平台单文件构建 |
+| 目录                | 职责                                               |
+| ------------------- | -------------------------------------------------- |
+| `crates/engine`     | 原生 / Wasm 共用的 Rust 几何、地形、NBT 和结构操作 |
+| `apps/server/src`   | MCP、HTTP、存储、资源、Addon、dry-run 和世界导出   |
+| `apps/web/src`      | 官方纹理预览、人类标记和只读检查                   |
+| `tests`             | 协议、格式、资源版本、UI 可见性及引擎测试          |
+| `scripts`           | Wasm、SEA 打包、配置和冒烟检查                     |
+| `.github/workflows` | 源码检查与原生平台单文件构建                       |
 
 工具以 `apps/server/src/catalog.ts` 为唯一注册源。[工具表](TOOLS.md)记录职责，[架构文档](ARCHITECTURE.md)记录协议和跨模块约束；接口改动时需要同步这两处说明。资源、项目和导出由 `.gitignore` 排除。
 
@@ -107,3 +107,9 @@ Wasm ABI 和内存边界见 [crates/engine/WASM.md](../crates/engine/WASM.md)。
 DynamicX 自有部分采用保留所有权利声明，见 [LICENSE](../LICENSE)；第三方组件保持各自许可。新增或更新依赖时，检查构建生成的 `THIRD-PARTY-NOTICES.txt`，确认内嵌 `--licenses` 输出与归档中的两份法律文件完整。服务与浏览器主 bundle 中的 npm 依赖也会随 bundle 混淆；独立的 Three.js vendor chunk 仅压缩。Wasm 会剥离全部自定义节，包括名称、调试信息和 producers 元数据。第三方版权与许可证正文独立保留，混淆和剥离不能替代这些许可要求。
 
 加密封装、临时签名、摘要校验与混淆的范围见 [PACKAGING.md](PACKAGING.md)。修改相关代码时，注释应解释载荷格式、密钥生命周期、校验顺序和失败边界，避免“无法逆向”等无依据保证。临时 Ed25519 私钥不得写入测试日志、构建信息或 artifact。
+
+## Java 资源与回归
+
+`node scripts/fetch-java-resources.mjs --reports` 下载并校验 Mojang 1.20.1 / 1.21.1 官方资源，用 Java 21 运行官方数据生成器。生成器必须输出到单独临时目录，再复制 reports/blocks.json；Minecraft datagen 会清理输出目录中的非生成文件，不能让其直接写入客户端 assets 目录。资源留在 Git 忽略的 MinecraftJava-Resources，不参与 CI 分发。
+
+`tests/java.test.ts` 使用自建的 PNG、模型、注册表和 Forge/NeoForge TOML JAR，不含 Mojang 资源。测试 Java NBT 大端/modified UTF-8/long、结构往返与错误原子性、版本隔离、状态默认值/组合、NBT helper、Mod 启停、资产、Anvil 负坐标与位序、MCP 英文描述。Rust 与 Wasm 测试补充 Java 朝向/连接变换和误用 Bedrock 编码器的拒绝行为。真实资源冒烟和游戏内 Forge/NeoForge 验收需分别记录，不能以合成格式通过代替后者。

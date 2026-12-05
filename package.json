@@ -4,7 +4,7 @@
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
-  "description": "Local Minecraft Bedrock building workbench, MCP server and Rust geometry/NBT engine",
+  "description": "Local Minecraft Bedrock and Java Forge/NeoForge building workbench, MCP server and Rust geometry/NBT engine",
   "workspaces": [
     "apps/server",
     "apps/web"

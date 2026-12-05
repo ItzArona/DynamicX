@@ -4,7 +4,7 @@
 
 DynamicX 使用 Node.js SEA（Single Executable Application），内嵌打包后的 TypeScript 服务、Rust `wasm32-unknown-unknown` 引擎，以及 WebUI 文件。Wasm 在 Node worker 中运行，不依赖外部 Rust worker、WASI 或原生 LevelDB 库。
 
-**不内嵌 Minecraft 官方 APK、纹理、用户项目或 Addon。** 官方资源由使用者另行提供；所有项目、缓存与导出默认写入可执行文件旁 `.dynamicx/`。`--data-dir` 可覆盖位置；`--print-paths` 可检查实际路径。单文件不是静态链接承诺，操作系统的标准运行库仍需存在。
+**默认构建不内嵌 Minecraft 官方 APK、纹理、用户项目或 Addon。** 官方资源默认由使用者另行提供；本机私有构建若确需随二进制携带已授权材质，可显式传入 `--resource-config <config.json>`（见下节）。所有项目、缓存与导出默认写入可执行文件旁 `.dynamicx/`。`--data-dir` 可覆盖位置；`--print-paths` 可检查实际路径。单文件不是静态链接承诺，操作系统的标准运行库仍需存在。
 
 ## 本机构建
 
@@ -20,13 +20,23 @@ npm run test:binary
 
 `build:binary` 依次构建 Wasm、WebUI、SEA 服务与可执行文件，使用当前 Node.js 二进制作为运行时。Wasm 本身不含主机导入；构建脚本检查 ABI。macOS 构建会移除旧签名，并给最终产物添加本地临时签名；不等同于 Apple 公证。
 
-| 文件 | 用途 |
-| --- | --- |
-| `dist/dynamicx` 或 `dist/dynamicx.exe` | 平台可执行文件 |
-| 对应的 `.sha256` | 可执行文件 SHA-256 |
-| `dist/build-info.json` | 版本、平台、架构、Node 版本、大小、摘要和保护格式 |
-| `dist/LICENSE` | DynamicX 自有代码与素材的保留所有权利声明 |
-| `dist/THIRD-PARTY-NOTICES.txt` | 随产物提供的第三方版权与许可证正文 |
+| 文件                                   | 用途                                              |
+| -------------------------------------- | ------------------------------------------------- |
+| `dist/dynamicx` 或 `dist/dynamicx.exe` | 平台可执行文件                                    |
+| 对应的 `.sha256`                       | 可执行文件 SHA-256                                |
+| `dist/build-info.json`                 | 版本、平台、架构、Node 版本、大小、摘要和保护格式 |
+| `dist/LICENSE`                         | DynamicX 自有代码与素材的保留所有权利声明         |
+| `dist/THIRD-PARTY-NOTICES.txt`         | 随产物提供的第三方版权与许可证正文                |
+
+若需在私有构建中随二进制一并打包官方或自有静态资源，可编写配置文件并运行：
+
+```sh
+node scripts/build-binary.mjs --resource-config ./local-resources.json
+```
+
+配置文件必须显式声明 `"acknowledgeAssetLicenses": true` 并提供 1..5 个受支持目标的 `packs`（`edition`、`version`、`path`）。打包器按文件内容 SHA-256 去重，仅收录白名单静态模型/纹理/定义文件（拒绝 `.class`、JAR 可执行代码与符号链接），压缩包上限 96 MiB、唯一原始字节上限 256 MiB，并以 `resources/bundle.zip` 封入受保护载荷，`build-info.json` 的 `resources` 字段记录目标与统计信息（默认构建为 `null`）。运行时首次启动在 `<data>/bundled-resources/<sha256>` 验证摘要后并发解包并自动注册尚未就绪的目标版本。**此确认仅用于构建者自持资源的私有打包，不授予任何 Minecraft / Mojang 素材再分发权利。**
+
+若本机已有运行中的 `dynamicx-engine` 锁住默认 `target/`，可指定独立 `CARGO_TARGET_DIR`（如 `target/batch-qa`）构建 Wasm 与运行打包脚本。
 
 对同一个目录的 `build:binary` 应串行运行；不同操作系统 / 架构应使用各自原生运行环境。CI 不通过给构建脚本传平台名称来假装交叉编译。
 
@@ -61,13 +71,13 @@ SEA 配置使用 `execArgvExtension: 'none'`，不接受通过 `NODE_OPTIONS` �
 
 ## 平台矩阵
 
-| 目标 | GitHub runner | 范围 |
-| --- | --- | --- |
-| Linux x64 glibc | `ubuntu-22.04` | 使用官方 Node 24 与系统标准运行库 |
-| Linux arm64 glibc | `ubuntu-24.04-arm` | 原生 arm64 构建与冒烟检查 |
-| Windows x64 | `windows-2022` | 原生 `.exe`；不提供 Windows arm64 声明 |
-| macOS arm64 | `macos-15` | 验证 runner 实际架构；不包含 macOS x64 |
-| Android arm64 Termux | 本地设备 | 本机构建；依赖 Termux 系统共享库 |
+| 目标                 | GitHub runner      | 范围                                   |
+| -------------------- | ------------------ | -------------------------------------- |
+| Linux x64 glibc      | `ubuntu-22.04`     | 使用官方 Node 24 与系统标准运行库      |
+| Linux arm64 glibc    | `ubuntu-24.04-arm` | 原生 arm64 构建与冒烟检查              |
+| Windows x64          | `windows-2022`     | 原生 `.exe`；不提供 Windows arm64 声明 |
+| macOS arm64          | `macos-15`         | 验证 runner 实际架构；不包含 macOS x64 |
+| Android arm64 Termux | 本地设备           | 本机构建；依赖 Termux 系统共享库       |
 
 每个平台的构建日志和 `test:binary` 结果分别记录该产物的验证情况，单个平台的结果不能代表其他目标。Linux 产物不适用于 musl / Alpine；Android 产物不是普通 APK，运行依赖 Termux 环境。
 

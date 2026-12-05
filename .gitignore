@@ -3,8 +3,12 @@ dist/
 target/
 .dynamicx/
 MinecraftBE-Resources/
+MinecraftJava-Resources/
 *.log
 .env
 playwright-report/
 test-results/
 *.tsbuildinfo
+
+# Local Minecraft input archives (not release sources)
+/*.apk

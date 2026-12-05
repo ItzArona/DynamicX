@@ -37,5 +37,6 @@ export async function createSyntheticTestRoot(root){
   await layer('vanilla_1.21.0',[1,21,0],{copper_bulb:{textures:'copper_bulb'}},{copper_bulb:'textures/blocks/copper_bulb'},['copper_bulb'],60);
   await layer('vanilla_1.21.50',[1,21,50],{pale_oak_planks:{textures:'pale_oak_planks'}},{pale_oak_planks:'textures/blocks/pale_oak_planks'},['pale_oak_planks'],80);
   await layer('vanilla_1.21.90',[1,21,90],{}, {stone:'textures/blocks/stone'},['stone'],100);
+  await layer('vanilla_1.26.62',[1,26,62],{}, {},[],120);
   return root;
 }

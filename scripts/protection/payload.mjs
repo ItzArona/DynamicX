@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, createPublicKey, generate
 import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib';
 
 export const PAYLOAD_MAGIC = Buffer.from('44585041434b3031', 'hex');
-export const PAYLOAD_LIMITS = Object.freeze({ packed: 32 * 1024 * 1024, expanded: 128 * 1024 * 1024, files: 512 });
+export const PAYLOAD_LIMITS = Object.freeze({ packed: 160 * 1024 * 1024, expanded: 256 * 1024 * 1024, files: 512 });
 const HEADER_SIZE = 8 + 12 + 16 + 64;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 

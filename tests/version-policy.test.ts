@@ -65,7 +65,7 @@ test(`project versions adapt one layered source: ${resourceDescription}`,async()
     assert.equal(await readFile(join(f.data,'resources.json'),'utf8'),registryBefore);
     assert.deepEqual(JSON.parse(registryBefore).map((entry:any)=>entry.version),[LATEST_VERSION]);
     assert(!(await readdir(f.data)).includes('resources'));
-    await assert.rejects(s.call('project_create',{name:'未知版本',version:'1.99.0'}),/参数错误/);
+    await assert.rejects(s.call('project_create',{name:'未知版本',version:'1.99.0'}),/Invalid arguments/);
   }finally{await f.close();}
 });
 
@@ -106,7 +106,7 @@ test('project palette governs batch edits, terrain, imports, assets and export w
     const base64=(await readFile(exported.path)).toString('base64');
     await assert.rejects(s.call('import_structure',{projectId:oldId,base64,origin:[8,0,0]}),/copper_bulb/);
     const asset=(await s.call('asset_library',{projectId:newId,scope:'global',action:'save',name:'新版模块'})).result.asset;
-    await assert.rejects(s.call('asset_library',{projectId:oldId,scope:'global',action:'instantiate',id:asset.id,origin:[12,0,0]}),/资产目标版本.*不一致/);
+    await assert.rejects(s.call('asset_library',{projectId:oldId,scope:'global',action:'instantiate',id:asset.id,origin:[12,0,0]}),/Asset target.*does not match project/);
     assert.deepEqual(await s.store.get(oldId),before);
     const valid=(await s.call('project_validate',{projectId:oldId})).result;
     assert.equal(valid.valid,true);assert.deepEqual(valid.unavailableBlocks,[]);assert(valid.missingTextures.includes('minecraft:chest'));
@@ -142,7 +142,7 @@ test('project search paginates compatible Addon overrides once and rejects enabl
       assert.equal(page.total,all.total);assert.equal(page.version,LATEST_VERSION);paged.push(page.blocks[0].name);
     }
     assert.deepEqual(paged,all.blocks.map((block:any)=>block.name));
-    await assert.rejects(s.call('addon_manage',{projectId:oldId,action:'enable',id:addon.id}),/不兼容/);
+    await assert.rejects(s.call('addon_manage',{projectId:oldId,action:'enable',id:addon.id}),/incompatible/);
     const listed=(await s.call('addon_manage',{projectId:oldId,action:'list'})).result.addons[0];
     assert.equal(listed.compatible,false);assert.equal(listed.enabled,false);
     assert.equal((await s.call('resource_search',{projectId:oldId,q:'test:'})).result.total,0);
@@ -150,7 +150,7 @@ test('project search paginates compatible Addon overrides once and rejects enabl
     const fallback=(await s.call('resource_block',{projectId:oldId,name:'minecraft:stone'})).result;
     assert.equal(fallback.available,true);assert(!fallback.source.startsWith('Addon:'));
     await s.call('block_set',{projectId:oldId,pos:[0,0,0],block:{name:'minecraft:stone'}});
-    await assert.rejects(s.call('block_set',{projectId:oldId,pos:[1,0,0],block:{name:'test:custom'}}),/不兼容/);
+    await assert.rejects(s.call('block_set',{projectId:oldId,pos:[1,0,0],block:{name:'test:custom'}}),/incompatible/);
     await s.call('block_set',{projectId:latestId,pos:[0,0,0],block:{name:'test:custom'}});
     await s.call('addon_manage',{projectId:latestId,action:'disable',id:addon.id});
     await assert.rejects(s.call('region_copy',{projectId:latestId,from:[0,0,0],to:[0,0,0],offset:[1,0,0]}),/test:custom/);

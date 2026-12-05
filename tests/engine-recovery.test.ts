@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Worker } from 'node:worker_threads';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { Engine } from '../apps/server/src/engine.js';
-import { nativeEngine, repositoryRoot } from './support/environment.js';
+import { testTarget, nativeEngine, repositoryRoot } from './support/environment.js';
 
 type Mode='wasm'|'native';
 interface ActiveInstance {
@@ -15,7 +15,7 @@ const active=(engine:Engine)=>(engine as unknown as {instance:ActiveInstance}).i
 
 function fixture(t:TestContext,mode:Mode){
   const oldWasm=process.env.DYNAMICX_ENGINE_WASM,oldNative=process.env.DYNAMICX_ENGINE;
-  if(mode==='wasm')process.env.DYNAMICX_ENGINE_WASM=join(repositoryRoot,'target/wasm32-unknown-unknown/release/dynamicx_engine.wasm');
+  if(mode==='wasm')process.env.DYNAMICX_ENGINE_WASM=join(testTarget,'wasm32-unknown-unknown/release/dynamicx_engine.wasm');
   else{delete process.env.DYNAMICX_ENGINE_WASM;process.env.DYNAMICX_ENGINE=nativeEngine;}
   const engine=new Engine(repositoryRoot);
   t.after(()=>{
@@ -52,7 +52,7 @@ for(const mode of ['wasm','native'] as const){
         }
         return answer;
       });
-      const failure=reason==='timeout'?/引擎操作超时/:/injected engine failure/;
+      const failure=reason==='timeout'?/Engine operation timed out/:/injected engine failure/;
       if(reason==='timeout')t.mock.timers.tick(120_000);
       else if(previous.transport.kind==='wasm')previous.transport.worker.emit('message',{id:previous.pending.keys().next().value,error:'injected engine failure'});
       else previous.transport.child.emit('error',new Error('injected engine failure'));

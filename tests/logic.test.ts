@@ -8,8 +8,8 @@ import type { Project,Block,Vec3 } from '../apps/server/src/types.js';
 const block=(pos:Vec3,name:string,states:Block['states']={},nbt?:Block['nbt']):Block=>({pos,name:'minecraft:'+name,states,nbt});
 const project=(blocks:Block[]):Project=>({id:'00000000-0000-4000-8000-000000000000',name:'test',version:'1.26.0.2',createdAt:'',updatedAt:'',blocks,entities:[],metadata:{}});
 
-test('55 tools expose bounded schemas and prompt-only entity policy',()=>{
-  assert.equal(catalog.length,55);assert.equal(new Set(catalog.map(t=>t.name)).size,55);
+test('57 tools expose bounded schemas and prompt-only entity policy',()=>{
+  assert.equal(catalog.length,57);assert.equal(new Set(catalog.map(t=>t.name)).size,57);
   assert(!catalog.some(t=>/authoriz/.test(t.name)));
   assert(!catalog.find(t=>t.name==='block_set')!.schema.safeParse({projectId:'00000000-0000-4000-8000-000000000000',pos:[0,0,0],block:{name:'minecraft:stone'},entityAuthorized:true}).success);
 });

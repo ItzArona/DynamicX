@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { catalog } from './catalog.js';
 import { Service } from './service.js';
 import { createHttp } from './http.js';
 import { startMcp } from './mcp.js';
@@ -17,21 +19,24 @@ async function main() {
   const stdio=mode==='stdio',base=`http://127.0.0.1:${port}`;
   let service:Service|undefined,server:ReturnType<typeof createHttp>|undefined;
   let call:(name:string,args:unknown)=>Promise<any>,existing:any;
+  const mcpId=randomUUID();let remoteToken='';let heartbeat:ReturnType<typeof setInterval>|undefined;
+  const sessionUpdate=async(action='heartbeat')=>{if(service){if(action==='close')service.activity.disconnect(mcpId);else service.activity.heartbeat(mcpId);return;}await fetch(base+'/api/mcp-session',{method:'POST',headers:{'Content-Type':'application/json','X-DynamicX-UI':remoteToken},body:JSON.stringify({id:mcpId,action}),signal:AbortSignal.timeout(3000)});};
   try{const response=await fetch(base+'/api/status',{signal:AbortSignal.timeout(1500)});if(response.ok)existing=await response.json();}catch{}
   if(existing){
     if(existing.name!=='dynamicx'||existing.root!==root||existing.data!==data)throw new Error('端口已被其他实例占用，请使用 --port 指定其他端口');
     if(!stdio){process.stderr.write(`DynamicX 已在 ${base} 运行\n`);return;}
     const session=await(await fetch(base+'/api/session')).json() as {token:string};
-    call=async(name,args)=>{const response=await fetch(base+'/api/tools/'+encodeURIComponent(name),{method:'POST',headers:{'Content-Type':'application/json','X-DynamicX-UI':session.token},body:JSON.stringify(args)});const value=await response.json() as any;if(!response.ok)throw new Error(value.error||'服务调用失败');return value;};
+    remoteToken=session.token;
+    call=async(name,args)=>{const response=await fetch(base+'/api/mcp-tools/'+encodeURIComponent(name),{method:'POST',headers:{'Content-Type':'application/json','X-DynamicX-UI':session.token,'X-DynamicX-MCP':mcpId},body:JSON.stringify(args)});const value=await response.json() as any;if(!response.ok)throw new Error(value.error||'服务调用失败');return value;};
   }else{
     service=new Service(root,data,port);server=createHttp(service);
     await new Promise<void>((resolve,reject)=>{server!.once('error',reject);server!.listen(port,'127.0.0.1',resolve);});
     try{await service.init();}catch(error){service.close();server.close();server.closeAllConnections();throw error;}
-    call=(name,args)=>service!.call(name,args);
-    process.stderr.write(`DynamicX WebUI: ${base}\n55 MCP tools · 数据目录 ${data}\n`);
+    call=(name,args)=>service!.callMcp(mcpId,name,args);
+    process.stderr.write(`DynamicX WebUI: ${base}\n${catalog.length} MCP tools · 数据目录 ${data}\n`);
   }
-  const shutdown=()=>{service?.close();server?.close();server?.closeAllConnections();process.exit(0);};
+  let closing=false;const shutdown=()=>{if(closing)return;closing=true;clearInterval(heartbeat);void sessionUpdate('close').catch(()=>{}).finally(()=>{service?.close();server?.close();server?.closeAllConnections();process.exit(0);});};
   process.on('SIGINT',shutdown);process.on('SIGTERM',shutdown);
-  if(stdio){const mcp=await startMcp(call,port);mcp.server.onclose=shutdown;process.stdin.on('end',shutdown);}
+  if(stdio){const mcp=await startMcp(call,port,()=>{void sessionUpdate().catch(()=>{});heartbeat=setInterval(()=>void sessionUpdate().catch(()=>{}),10000);});mcp.server.onclose=shutdown;process.stdin.on('end',shutdown);}
 }
 void main().catch(error=>{process.stderr.write(`DynamicX: ${error instanceof Error?error.message:String(error)}\n`);process.exitCode=1;});

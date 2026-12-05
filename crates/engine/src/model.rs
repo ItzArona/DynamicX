@@ -112,7 +112,7 @@ pub fn entity(e: &Entity) -> Result<(), String> {
     Ok(())
 }
 pub fn project(p: &Project) -> Result<(), String> {
-    if !["1.26.0.2", "1.20.12.01"].contains(&p.version.as_str()) {
+    if !["1.26.62.1", "1.26.0.2", "1.20.12.01", "1.21.1", "1.20.1"].contains(&p.version.as_str()) {
         return Err("unsupported target version".into());
     }
     if p.blocks.len() > MAX_BLOCKS {

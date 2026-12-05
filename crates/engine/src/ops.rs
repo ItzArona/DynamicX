@@ -107,6 +107,7 @@ fn rotate_states(b: &mut Block, degrees: i32, mirror: Option<usize>) {
         "cardinal_direction",
         "minecraft:facing_direction",
         "facing_direction",
+        "facing",
     ] {
         if let Some(v) = b.states.get_mut(k) {
             if let Some(s) = v.as_str() {
@@ -128,6 +129,79 @@ fn rotate_states(b: &mut Block, degrees: i32, mirror: Option<usize>) {
                 if let Some(p) = dirs.get(n as usize) {
                     let d = direction(*p, degrees, mirror);
                     *v = json!(dirs.iter().position(|p| *p == d).unwrap());
+                }
+            }
+        }
+    }
+    // Connection properties (fences, walls, wire) rotate as keys, not values.
+    let connections: Vec<_> = ["north", "east", "south", "west"]
+        .iter()
+        .filter_map(|key| {
+            b.states
+                .remove(*key)
+                .map(|value| ((*key).to_string(), value))
+        })
+        .collect();
+    for (key, value) in connections {
+        let dir = cardinal.iter().find(|(name, _)| *name == key).unwrap().1;
+        let transformed = direction(dir, degrees, mirror);
+        let name = cardinal
+            .iter()
+            .find(|(_, dir)| *dir == transformed)
+            .unwrap()
+            .0;
+        b.states.insert(name.into(), value);
+    }
+    if let Some(value) = b.states.get_mut("rotation") {
+        let number = value
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .or_else(|| value.as_i64());
+        if let Some(n) = number {
+            let transformed = match mirror {
+                Some(0) => (16 - n).rem_euclid(16),
+                Some(2) => (8 - n).rem_euclid(16),
+                _ => (n + (degrees / 90 * 4) as i64).rem_euclid(16),
+            };
+            *value = if value.is_string() {
+                json!(transformed.to_string())
+            } else {
+                json!(transformed)
+            };
+        }
+    }
+    if mirror.is_some_and(|axis| axis != 1) {
+        for key in ["hinge", "shape", "type"] {
+            if let Some(value) = b.states.get_mut(key) {
+                if let Some(text) = value.as_str() {
+                    let swapped = match text {
+                        "left" => Some("right"),
+                        "right" => Some("left"),
+                        "inner_left" => Some("inner_right"),
+                        "inner_right" => Some("inner_left"),
+                        "outer_left" => Some("outer_right"),
+                        "outer_right" => Some("outer_left"),
+                        _ => None,
+                    };
+                    if let Some(text) = swapped {
+                        *value = json!(text);
+                    }
+                }
+            }
+        }
+    }
+    if mirror == Some(1) {
+        for key in ["half", "type"] {
+            if let Some(value) = b.states.get_mut(key) {
+                let swapped = match value.as_str() {
+                    Some("top") => Some("bottom"),
+                    Some("bottom") => Some("top"),
+                    Some("upper") => Some("lower"),
+                    Some("lower") => Some("upper"),
+                    _ => None,
+                };
+                if let Some(text) = swapped {
+                    *value = json!(text);
                 }
             }
         }
@@ -205,11 +279,40 @@ pub fn run(op: &str, p: &mut Project, a: &Value) -> Result<(Value, bool), String
             issues.push(e)
         }
         return Ok((
-            json!({"valid":issues.is_empty(),"issues":issues,"validationScope":"structural; exact Bedrock block-state validity requires runtime registry verification","statistics":stats(p)}),
+            json!({"valid":issues.is_empty(),"issues":issues,"validationScope":"structural; exact block-state validity requires the target runtime registry","statistics":stats(p)}),
             false,
         ));
     }
     model::project(p)?;
+    if op == "project_batch" {
+        let operations = a["operations"]
+            .as_array()
+            .ok_or("operations must be an array")?;
+        if operations.is_empty() || operations.len() > 32 {
+            return Err("batch requires 1..32 operations".into());
+        }
+        let mut results = Vec::new();
+        for operation in operations {
+            let name = operation["op"].as_str().ok_or("batch op required")?;
+            if ![
+                "block_set",
+                "block_fill",
+                "block_replace",
+                "region_clear",
+                "region_copy",
+                "region_stack",
+            ]
+            .contains(&name)
+            {
+                return Err("unsupported batch operation".into());
+            }
+            results.push(run(name, p, &operation["args"])?.0);
+        }
+        return Ok((
+            json!({"operations": results, "blockCount":p.blocks.len()}),
+            true,
+        ));
+    }
     match op {
         "project_stats" => return Ok((stats(p), false)),
         "entity_list" => return Ok((json!({"entities":p.entities}), false)),

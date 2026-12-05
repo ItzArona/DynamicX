@@ -15,17 +15,17 @@ DynamicX/
 
 `--print-paths` 输出实际解析后的路径，不创建目录。相对路径基于可执行文件所在目录；源码运行则基于仓库根目录。解析不依赖当前工作目录、HOME 或 AppData。
 
-| 参数 | 用途 |
-| --- | --- |
-| `--http` | 启动本地 WebUI，默认模式 |
-| `--stdio` | MCP stdio 服务，同时提供 WebUI |
-| `--port 4173` | HTTP 端口，允许 `1024..65535` |
-| `--data-dir ./data` | 项目与持久数据位置，默认 `.dynamicx` |
-| `--resources ./MinecraftBE-Resources` | 官方资源所在目录 |
-| `--print-config` | 输出当前可执行文件的 MCP 配置 |
-| `--print-paths` | 查看实际应用根目录、数据、资源、端口与运行模式 |
-| `--licenses` | 输出内嵌的 DynamicX 与第三方许可正文 |
-| `--version` / `--help` | 查看版本或用法 |
+| 参数                                  | 用途                                           |
+| ------------------------------------- | ---------------------------------------------- |
+| `--http`                              | 启动本地 WebUI，默认模式                       |
+| `--stdio`                             | MCP stdio 服务，同时提供 WebUI                 |
+| `--port 4173`                         | HTTP 端口，允许 `1024..65535`                  |
+| `--data-dir ./data`                   | 项目与持久数据位置，默认 `.dynamicx`           |
+| `--resources ./MinecraftBE-Resources` | 官方资源所在目录                               |
+| `--print-config`                      | 输出当前可执行文件的 MCP 配置                  |
+| `--print-paths`                       | 查看实际应用根目录、数据、资源、端口与运行模式 |
+| `--licenses`                          | 输出内嵌的 DynamicX 与第三方许可正文           |
+| `--version` / `--help`                | 查看版本或用法                                 |
 
 `DYNAMICX_PORT`、`DYNAMICX_DATA`、`DYNAMICX_RESOURCES` 提供对应默认值，命令行参数优先。不读取旧品牌名称的环境变量、数据或配置。
 
@@ -57,54 +57,108 @@ DynamicX/
 
 维护 MCP 集成时，可从 `resource_versions` 检查资源登记，从 `project_context` 检查项目标记与资产，再用 `project_validate` 定位方块或 NBT 问题。完整参数由 `tools/list` 提供，工具职责见[工具表](TOOLS.md)。
 
-## 一套官方资源，多个项目目标
+## Bedrock：一套官方资源，多个项目目标
 
-支持目标 `1.26.0.2` 与 `1.20.12.01`，默认最新版本 `1.26.0.2`。`project_create.version` 决定建筑与导出的目标版本，WebUI 只读显示。
+Bedrock 支持目标 `1.26.62.1`、`1.26.0.2` 与 `1.20.12.01`，默认最新版本 `1.26.62.1`。`project_create.version` 决定建筑与导出的目标版本，WebUI 只读显示。
 
-默认检测 `MinecraftBE-Resources/resource_packs` 或其中的官方 APK。也可用 `resource_import {version,path}` 导入 APK、ZIP 或已解包目录；此处 `version` 必须填写文件的**真实来源版本**。资源留在本机，不会联网下载 Minecraft 材质。
+默认检测 `MinecraftBE-Resources/resource_packs`、其中的官方 APK，或程序目录根下的 `<version>_v8a.apk`（如 `1.26.62.1_v8a.apk`）。也可用 `resource_import {version,path}` 导入 APK、ZIP 或已解包目录；此处 `version` 必须填写文件的**真实来源版本**。导入器支持新版 APK 中的 `.brarchive` 纹理容器（归档条目优先于同名松散副本，并通过 `extractionFormat: 2` 自动升级旧提取缓存）。资源留在本机，不会联网下载 Minecraft 材质。
 
-1.26.0.2 官方源内包含 `vanilla`、`vanilla_1.20.0`、`vanilla_1.20.10` 等历史层。旧项目只合并截至目标版本的层，同一个实际文件共用路径、URL 和缓存；无需另备独立旧版 APK，也不会为每个目标复制一份材质。来源大小和修改时间未变化的 APK 复用已有提取结果；更新仅清理服务自己生成的旧提取目录，保留用户原始文件。
+`1.26.62.1` / `1.26.0.2` 官方源内包含 `vanilla`、`vanilla_1.20.0`、`vanilla_1.20.10`、`vanilla_1.26.62` 等历史层。旧项目只合并截至目标版本的层，同一个实际文件共用路径、URL 和缓存；无需另备独立旧版 APK，也不会为每个目标复制一份材质。来源大小、修改时间和提取格式版本未变化的 APK 复用已有提取结果；更新仅清理服务自己生成的旧提取目录，保留用户原始文件。
 
-| 字段 | 含义 |
-| --- | --- |
-| `version` | 项目目标版本 |
-| `resourceVersion` | 实际官方来源版本 |
-| `resourceMode: exact` | 来源与目标版本匹配 |
-| `resourceMode: shared` | 使用较新来源中可覆盖目标的历史层 |
-| `resourceMode: missing` | 没有可覆盖目标的资源 |
-| `available` | 资源或方块在目标版本是否可用；方块为 `null` 时无法确认 |
+| 字段                    | 含义                                                   |
+| ----------------------- | ------------------------------------------------------ |
+| `version`               | 项目目标版本                                           |
+| `resourceVersion`       | 实际官方来源版本                                       |
+| `resourceMode: exact`   | 来源与目标版本匹配                                     |
+| `resourceMode: shared`  | 使用较新来源中可覆盖目标的历史层                       |
+| `resourceMode: missing` | 没有可覆盖目标的资源                                   |
+| `available`             | 资源或方块在目标版本是否可用；方块为 `null` 时无法确认 |
 
 `resource_search` / `resource_block` 传入 `projectId` 后自动使用项目版本及兼容 Addon。旧版可使用 `stone`、`cherry_planks`，不能因共享新源而使用 `copper_bulb`。任意没有历史分层的平铺包不视为完整旧版目录。方块 ID 校验不同于渲染能力：合法箱子等特殊模型无法完整预览时仍可建造；不能确认或不支持的 ID 会在保存前拒绝。状态组合仍需目标游戏验收。
 
 PNG 使用官方字节；TGA 转为 PNG 时保留像素。未解析的特殊模型显示缺失提示，不使用自绘贴图或色块作为替代。可选草色等 tint 来自资源包。官方原版材质不写入导出世界。
 
+## Java NeoForge / Forge
+
+| project_create.version | 游戏目标              | 加载器系列      | 游戏 Java 版本 | DataVersion |
+| ---------------------- | --------------------- | --------------- | -------------- | ----------- |
+| `1.21.1`               | Minecraft Java 1.21.1 | NeoForge 21.1.x | 21             | 3955        |
+| `1.20.1`               | Minecraft Java 1.20.1 | Forge 47.x      | 17             | 3465        |
+
+同一套 57 个 MCP 工具按项目版本分派，不需给旧项目补字段。默认仍是 Bedrock `1.26.62.1`；用户指定 Java 时必须显式选择上表版本。项目列表、上下文和版本状态均返回 edition / loader 信息，WebUI 显示对应加载器。
+
+### 官方资源与安全材质复用
+
+Java 注册表、方块状态与 NBT 不共享 Bedrock，也不跨 Java 版本混用。通过 `resource_import {version,path}` 导入对应客户端 JAR、ZIP，或包含 `version.json` 与 `assets/` 的解包目录（同时保留 `.png.mcmeta` 帧动画元数据）。必须匹配 `version.json.id` 与 `world_version`，拒绝冒用版本。来源只读；导入的 JSON / PNG / `.png.mcmeta` 快照写入数据目录，不执行 JAR 字节码。若目标原生材质缺失，仅对少量无状态原版完整立方体（如 `stone`、`cobblestone`、`glass` 等白名单）允许从本机另一版已就绪官方资源回退预览贴图，并在存在已启用 Java Mod 时自动停用该回退以免掩盖 Mod 覆盖。
+
+源码环境可运行：
+
+```sh
+# 下载两个版本的 Mojang 官方客户端，验证下载大小和 SHA-1
+node scripts/fetch-java-resources.mjs
+# 推荐：另用官方服务端的数据生成器生成 reports/blocks.json（本机需 Java 21）
+node scripts/fetch-java-resources.mjs --reports
+# 也可只获取一个版本
+node scripts/fetch-java-resources.mjs 1.20.1 --reports
+```
+
+默认发现 `MinecraftJava-Resources/<version>/` 或 `<version>.jar`；可用 `DYNAMICX_JAVA_RESOURCES` 指定绝对目录。下载脚本是显式开发工具，服务本身不会联网下载资源。官方素材不加入 Git、不随单文件或世界导出分发。
+
+`reports/blocks.json` 提供原版真实 ID、完整属性取值与默认状态。`resource_block` 返回 `defaultStates`、`stateValues`、`stateSchemaSource`（`reports` 或 `assets`）；有注册表时补齐默认状态，并在编辑、导入、资产复用、校验与导出中检查状态组合。仅有 blockstates 模型时，属性信息不完整，不等于运行时注册表。
+
+### Mod 资源与限制
+
+在 Java 项目使用 `addon_manage {projectId,action:"import",path:"/absolute/mod.jar"}`。Forge 读取 `META-INF/mods.toml`，NeoForge 读取 `META-INF/neoforge.mods.toml`；检查 JavaFML、Minecraft 版本范围与加载器系列。其他 Mod 依赖保留在 metadata 中供调用方检查，不自动安装，也不保证其运行时兼容性。仅支持显式数字 Maven 范围；不认识的范围会报错，不猜测兼容。
+
+导入后按项目启用；不同目标不能互相启用，重复 modId 会拒绝。`remove` 和 `disable` 都只解除该项目的启用关系，不删除全局资源快照。只提取资源，不执行或导出 `.class` / JAR；游戏中须安装对应加载器、原 Mod 与依赖。
+
+预览解析继承模型和纹理引用、常见方块面的方向及固定默认生物群系 tint。当前仅显示可解析完整立方体；multipart、非完整立方体、自定义模型加载器、动态方块实体渲染和特殊 UV 会明确跳过，方块与 NBT 仍保留在导出中。Java 的方块状态使用 `facing`、`axis`、`half` 等原生键，存储为字符串；不是 Bedrock 的 `facing_direction`。
+
+### NBT 与导出
+
+`nbt_sign` 生成 `front_text` / `back_text`，`nbt_banner` 按版本区分旧 `Patterns` 和新 `patterns`。容器物品在 1.20.1 使用 `id` / `Count` / `tag`；1.21.1 使用 `id` / `count` / `components`。`nbt_container.items[].components` 是有类型 Tag 映射，不能将旧版 tag 自动当作新版组件。Java 命令方块不支持 Bedrock tickDelay，必须为 0。
+
+- `export_structure`：gzip 大端 Java NBT `.nbt`，包含目标 DataVersion、字符串 Properties、相对位置与可选实体。`includeAir=false` 省略空位；默认将选区空位导出为空气。Java 单个结构最多序列化 100 万格（含空气），超过时拆分或设 includeAir=false；世界区块导出仍是稀疏的，超限只省略结构备份。
+- `import_structure`：接受 gzip 或未压缩 `.nbt`；要求 DataVersion 与项目完全相同，不内置 DataFixer。跨版本须先在目标游戏转换；不支持多调色板结构，也不隐式转换 Bedrock。
+- `asset_library`：使用 Java `.nbt`，支持同版本模块保存、旋转、镜像、复用与撤销。跨目标资产必须显式转换。
+- `export_world`：ZIP 内为真实 Anvil `region/*.mca`、独立 `entities/*.mca`、gzip `level.dat` 与项目备份。解压为 `.minecraft/saves` 下的世界目录再打开；高度 -64..319，最多 4096 个非空/出生点区块。新生成区域为无结构的虚空超平坦，灯光和高度图由游戏重算。
+- 结构备份还写入 `generated/dynamicx/structures/building.nbt`（这两个版本均为复数；1.21 的单数改名只影响 datapack），可用 `dynamicx:building` 加载。
+
+Java `dry_run` 会明确拒绝。自定义维度、动态注册表、Mod 逻辑、计划刻、实体行为与精确光照不在模拟范围；实体 Passengers / Leash 引用因无法安全重建 UUID/坐标会拒绝而非静默损坏；文件格式测试与资源检查不等于在 Forge/NeoForge 游戏内验收。Java `waterlogged` 作为原生属性保留，Bedrock 独立第二流体层限制不适用于这一属性。
+
 ## 预览、标注与复用
 
-WebUI 为人类提供单一可收起右侧栏、项目选择、单块与区域标记、只读方块检查、项目 / 全局资产库、Addon 状态、参考图并排或透明叠加对照。建造、版本选择、NBT 编辑、dry-run 和导出通过 MCP 完成。
+WebUI 为人类提供单一可收起右侧栏、项目选择与双铭牌（施工状态 `WORKING` / `IDLE` / `INACTIVE` + 四舍五入紧凑方块数如 `1.1K` / `1M`）、无字图标播放/暂停按钮、单块与区域标记、只读方块检查、项目 / 全局资产库、Addon 状态、参考图并排或透明叠加对照。建造、版本选择、NBT 编辑和导出通过 MCP 完成。
 
-坐标始终显示；空状态与没有有意义内容的 NBT 静默隐藏，`0` / `false` 等有效数据保留。LLM 通过 `annotation` 与 `project_context` 读取人类反馈。项目和参考图选择器支持键盘操作，动画尊重系统减少动态设置。
+施工状态基于关联到该项目的活跃 MCP 会话：15 秒内有针对该项目的 MCP 请求显示 `WORKING`，超过 15 秒无新请求但会话心跳仍存活（45 秒租约）显示 `IDLE`，无关联活跃会话显示 `INACTIVE`。状态变更通过轻量 SSE 事件局部刷新，不会触发完整场景重载。
 
-Addon 可由 `addon_manage` 导入本地目录、`.mcpack` 或 `.mcaddon`。最低引擎版本高于项目的 Addon 不激活，历史记录中这类包显示停用原因。预览支持可解析 cube 材质和状态条件，复杂几何 / Molang 明确报告限制。导出世界包含实际启用且兼容的用户 Addon 原文件和 UUID 绑定。
+点击无字播放/暂停按钮可在 Three.js 视口中预览官方序列帧动态材质（如水流、岩浆）、矿车沿连通铁轨往返运动、带 `Motion` NBT 的实体示意位移，以及（对不超过 10 万方块的 Bedrock 电路项目）自动回放受支持 `dry_run` 红石/命令激活轨迹；播放过程只读，不修改项目方块或实体，也非完整游戏物理/碰撞/流体传播模拟。
 
-无 WebGL 时使用同样官方纹理的等角预览，支持平移、缩放、旋转、剖层与选取；部分非立方体形状简化，最多显示 40000 个表面方块。它不改变项目数据。
+无 WebGL 时使用同样官方纹理的等角预览，支持平移、缩放、旋转、剖层与选取；部分非立方体形状简化，最多显示 40000 个表面方块，不支持材质/实体动态与逻辑回放预览。它不改变项目数据。
 
 ## NBT、实体与规模
 
-坐标为 `[x,y,z]`，长方体范围包含两端。上限为 100 万个占用方块、单次操作 400 万格；大建筑应分区处理。编辑自动原子保存，保留 20 步撤销 / 重做，支持命名检查点。
+坐标为 `[x,y,z]`，长方体范围包含两端。上限为 100 万个占用方块、单次区域操作 400 万格；大建筑应使用 `block_query` 分页读取（默认省略 NBT）和 `project_batch` 原子几何批处理（最多 32 步、单次请求网格工作量上限 1600 万格，合并为一次保存与一步撤销），并通过 `expectedUpdatedAt` 防止过期修订覆盖。编辑自动原子保存，保留 20 步撤销 / 重做，支持命名检查点。
 
-NBT 使用 `{type,value}`，例如：
+NBT 使用 `{type,value}`，以下为 Bedrock 示例（Java 使用上一节的版本专属字段）：
 
 ```json
 {
-  "CustomName": {"type":"string","value":"仓库"},
-  "Items": {"type":"list","value":[
-    {"type":"compound","value":{
-      "Name":{"type":"string","value":"minecraft:diamond"},
-      "Count":{"type":"byte","value":16},
-      "Slot":{"type":"byte","value":0},
-      "Damage":{"type":"short","value":0}
-    }}
-  ]}
+  "CustomName": { "type": "string", "value": "仓库" },
+  "Items": {
+    "type": "list",
+    "value": [
+      {
+        "type": "compound",
+        "value": {
+          "Name": { "type": "string", "value": "minecraft:diamond" },
+          "Count": { "type": "byte", "value": 16 },
+          "Slot": { "type": "byte", "value": 0 },
+          "Damage": { "type": "short", "value": 0 }
+        }
+      }
+    ]
+  }
 }
 ```
 
@@ -114,7 +168,7 @@ NBT 使用 `{type,value}`，例如：
 
 ## Dry-run 与导出限制
 
-`dry_run` 在项目副本中运行，始终返回 `authoritative:false`；不修改项目，也不启动 Minecraft。
+`dry_run` 仅适用于 Bedrock，在项目副本中运行，始终返回 `authoritative:false`；不修改项目，也不启动 Minecraft。
 
 支持同层红石线、信号衰减、电源及手动输入、定向中继延迟、红石灯、部分命令链，以及 `say`、`setblock`、`fill`、`testforblock`、`execute if/unless block ... run ...` 命令。支持绝对和 `~` 坐标；单次最多 1200 刻、10000 次命令执行。
 

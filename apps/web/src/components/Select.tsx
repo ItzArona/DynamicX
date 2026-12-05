@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { usePresence } from './motion';
 
-export interface SelectOption { value: string; label: string; description?: string }
+export interface SelectOption { value: string; label: string; description?: string; badges?: ReactNode }
 interface Props { id?: string; label: string; icon?: ReactNode; value: string; options: SelectOption[]; onChange: (value: string) => void; disabled?: boolean; className?: string }
 export function Select({id, label, icon, value, options, onChange, disabled = false, className = ''}: Props) {
   const unique = useId(), controlId = id || `select-${unique}`, labelId = `${controlId}-label`, listId = `${controlId}-list`;
@@ -66,7 +66,7 @@ export function Select({id, label, icon, value, options, onChange, disabled = fa
     </button>
     {present && createPortal(<div ref={list} id={listId} role="listbox" aria-labelledby={labelId} aria-hidden={!open || undefined} inert={!open} className="select-menu" data-open={open} style={position} onPointerDown={event => event.preventDefault()}>
       {options.map((option, index) => <div id={`${listId}-${index}`} key={option.value} role="option" aria-selected={option.value === value} data-index={index} data-value={option.value} data-active={index === active} className="select-option" onPointerMove={() => setActive(index)} onClick={() => choose(index)}>
-        <div><span>{option.label}</span>{option.description && <small>{option.description}</small>}</div>
+        <div><span>{option.label}</span>{option.badges}{option.description && <small>{option.description}</small>}</div>
         {option.value === value && <svg viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true"><path d="m4 10 4 4 8-8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>}
       </div>)}
     </div>, document.body)}

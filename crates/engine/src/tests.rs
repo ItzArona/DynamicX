@@ -165,7 +165,7 @@ fn entity_operations_rely_on_prompt_consent_without_a_technical_gate() {
     assert!(response["result"]["entityWarning"]
         .as_str()
         .unwrap()
-        .contains("用户授权"));
+        .contains("user authorization"));
     assert_eq!(response["project"]["entities"].as_array().unwrap().len(), 0);
 }
 #[test]
@@ -303,5 +303,52 @@ fn shared_byte_protocol_validates_json_and_retains_correlation_ids() {
         assert_eq!(response["ok"], false);
         assert!(response["error"].is_string());
         assert!(response.get("project").is_none());
+    }
+}
+
+#[test]
+fn java_targets_transform_common_states_and_reject_bedrock_codecs() {
+    for version in ["1.20.1", "1.21.1"] {
+        let mut p = project();
+        p.version = version.into();
+        op(
+            &mut p,
+            "block_set",
+            json!({"pos":[0,0,0],"block":{"name":"test:machine","states":{"facing":"north","axis":"x","rotation":"0","north":"true","east":"false","half":"top","hinge":"left","shape":"inner_left"}}}),
+        );
+        op(
+            &mut p,
+            "region_rotate",
+            json!({"from":[0,0,0],"to":[0,0,0],"degrees":90}),
+        );
+        let states = &p.blocks[0].states;
+        assert_eq!(states["facing"], "east");
+        assert_eq!(states["axis"], "z");
+        assert_eq!(states["rotation"], "4");
+        assert_eq!(states["east"], "true");
+        assert_eq!(states["south"], "false");
+        op(
+            &mut p,
+            "region_mirror",
+            json!({"from":[0,0,0],"to":[0,0,0],"axis":"x"}),
+        );
+        let states = &p.blocks[0].states;
+        assert_eq!(states["facing"], "west");
+        assert_eq!(states["rotation"], "12");
+        assert_eq!(states["west"], "true");
+        assert_eq!(states["hinge"], "right");
+        assert_eq!(states["shape"], "inner_right");
+        op(
+            &mut p,
+            "region_mirror",
+            json!({"from":[0,0,0],"to":[0,0,0],"axis":"y"}),
+        );
+        assert_eq!(p.blocks[0].states["half"], "bottom");
+        assert!(model::project(&p).is_ok());
+        for name in ["export_structure", "import_structure", "export_level"] {
+            assert!(ops::run(name, &mut p, &json!({}))
+                .unwrap_err()
+                .contains("Java codec"));
+        }
     }
 }

@@ -35,7 +35,7 @@ pub fn handle(v: Value) -> Value {
             });
         if touches_entities {
             if let Some(obj) = result.as_object_mut() {
-                obj.insert("entityWarning".into(), json!("使用实体必须先取得用户授权；AI 应在对话中取得明确授权。本工具仅提示，不设置额外技术门禁。"));
+                obj.insert("entityWarning".into(), json!("Obtain explicit conversational user authorization before using game entities; this warning is advisory, not a technical permission gate."));
             }
         }
         if mutated {
