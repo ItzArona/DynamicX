@@ -1,16 +1,17 @@
 # 真实运行时预演：实施进度与证据审计
 
-日期：2026-12-05。状态：第一批 M0/M1 基础模块并行实施中，**不是完整里程碑验收，也不是真实 Minecraft 预演已可用**。
+日期：2026-12-05。状态：本轮 team 并行交付的 M0/M1 基础模块及独立 QA 已完成，冻结代码树的 targeted/build/fmt/clippy/CI 全部通过；**不是完整 M0-M7 里程碑验收，也不是真实 Minecraft 预演已可用**。用户本轮目标是记录 TODO 并开始 team 拆分并行实现，不是一次交付完整真服。
 
 历史设计和验收标准见 [REHEARSAL_PLAN.md](REHEARSAL_PLAN.md)。本文件只追加本轮实际交付、证据与缺口，不改写该历史设计稿。
 
 ## 1. 本轮范围与验证等级
 
-| 责任 | 允许改动 | 本轮边界 |
-| --- | --- | --- |
-| rehearsal-core | `apps/server/src/rehearsal/**` | 独立的 profile、固定输入、任务/协议/有界记录和 mock runner 基础；不接入现有 Service、MCP、HTTP 或 WebUI。 |
-| runtime-poc | `scripts/rehearsal-*.mjs`、`native/bedrock-rehearsal/**` | 默认只读的工具/版本探测与原生插件骨架；安装、编译、真服行为只能按真实执行结果记账。 |
-| rehearsal-verify | `tests/rehearsal*.test.ts`、`tests/support/rehearsal*`、本文件 | 独立测试、安全审查和同一集成 tree 的构建/回归证据；不补写 core/runtime 业务。 |
+| 责任                                   | 允许改动                                                       | 本轮边界                                                                                         |
+| -------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| rehearsal-core                         | `apps/server/src/rehearsal/**`                                 | 独立 profile、固定输入、任务/协议/有界记录和 mock runner 基础；不接现有 Service/MCP/HTTP/WebUI。 |
+| runtime-poc                            | `scripts/rehearsal-*.mjs`、`native/bedrock-rehearsal/**`       | 默认只读工具/版本探测和原生生命周期骨架；未安装、未编译插件、未开真服。                          |
+| rehearsal-verify -> rehearsal-final-qa | `tests/rehearsal*.test.ts`、`tests/support/rehearsal*`、本文件 | 独立真实磁盘/故障测试、同一集成 tree 的构建/回归证据和本记录；不改 core/runtime/package 业务。   |
+| rehearsal-final-audit                  | 只读独立审计                                                   | 识别发布崩溃、读取竞态、跨页完整性问题，交 core 修复；不把内存 probe 当磁盘/真服验收。           |
 
 证据等级必须分开：
 
@@ -22,24 +23,24 @@
 
 ## 2. 需求—证据矩阵
 
-以下矩阵为验收待办，不是通过声明。测试仅针对成员实际交付的 API，不虚构真服结果。
+矩阵按本工作树实际执行的测试与日志记账，不把源码/metadata/mock 等同于真服。原候选第三轮与新增回归的失败日志保留；下列结果对应最终冻结代码 commit `0f3a43ab9437a81925e67ef368a2da5fcf3ac22d`、tree `bf03e61706030012c469680860431c578035e2a0`：targeted 125/125、CI Rust 14/14 与 JS/TS 204/204，以及 build/fmt/clippy 均 exit 0。只表示本轮基础模块和旧功能回归，不是完整 M0-M7 验收。
 
-| ID | 需求与风险 | 独立验证方法/预期证据 | 当前状态与边界 |
-| --- | --- | --- | --- |
-| Q01 | 工具、BDS/LL 与版本事实不能靠推断 | 默认只读探测 JSON、固定 source/commit/版本、缺组件理由；用隔离 fixture 测可用/不可用分支。 | 待 runtime API/提交；本工作树不含被忽略的上游源码。 |
-| Q02 | 固定输入不可变，失败不写原项目 | 修改调用方嵌套对象/返回快照；比较保存输入/hash；原项目文件、修订、历史的磁盘 before/after；成功与失败均验证。 | 待 core API/提交；不宣称现有 Service 已集成。 |
-| Q03 | profile 必须合法、精确匹配且不自动降级 | 合法 mock profile；非法 ID/版本/edition/能力/来源以及不匹配输入拒绝；不替换现有项目目标。 | 待 core API/提交。 |
-| Q04 | 单并发且运行任务不阻塞 caller | 受控 runner gate、active/maxActive 计数；start 在 gate 释放前返回；排队任务不提前执行；状态/取消仍可调用。 | 待 core API/提交；只验证独立 manager，不代表 Service 编辑队列已接线。 |
-| Q05 | 状态机、runner 抛错与异常收尾 | 采集合法状态序列；非法跃迁明确拒绝；runner throw 收敛 failed，后续任务可继续；终态不被覆盖。 | 待 core API/提交。 |
-| Q06 | queued/running 重复取消安全 | 多次 cancel 返回一致终态/取消请求；保留诊断，后续任务能执行；只操作本轮临时 fixture。 | 待 core API/提交；不验证进程树终止。 |
-| Q07 | 服务重启识别遗留任务 | 隔离目录构造持久化 nonterminal；新 manager init 后为 interrupted；已结束任务保持；核对磁盘 JSON。 | 待 core API/提交；不盲杀 PID。 |
-| Q08 | runId/path traversal 与危险路径 | `..`、分隔符、绝对路径、编码、Windows 特殊路径等；拒绝且根外哨兵文件不变。 | 待 core API/提交。 |
-| Q09 | 协议/记录顺序、tick/phase/payload 合法 | 合法 envelope；错误 protocol/runId/seq/tick/phase/payload/不实来源拒绝；并发 append 仍保持连续顺序。 | 待 core API/提交；不声称 subTick 是整 tick-end。 |
-| Q10 | 记录有界，溢出/写盘故障不得伪装完整 | 实际文件字节/分片大小、分页上限/游标与 seq；超过限制显式 overflow/incomplete；I/O 故障保留失败证据且不假称通过。 | 待 core API/提交；只按实际支持的界限测试。 |
-| Q11 | 故障不能污染原始数据或拖死调度 | runner throw、无效状态/seq、记录 I/O 故障；输入/哨兵磁盘 before/after；故障后第二个 job 能执行。 | 待 core API/提交。 |
-| Q12 | mock 与真实来源必须区分 | `executionStatus`、`verdict`、`observationCompleteness`、`engineProvenance` 分离；mock 始终标识 mock，不允许提交伪官方来源；缺数据不得自动 pass。 | 待 core API/提交；官方真服未验证。 |
-| Q13 | 同一树的集成回归 | 全部成员提交进入同一验证分支后记录 commit/tree；targeted、server/full build、Rust check 与 `test:ci` 的实际命令/退出码/计数；隔离 `CARGO_TARGET_DIR`。 | 待全部成员提交；初始基线 `2625096f193d47521840ab090fd9caf94b2cb583`。 |
-| Q14 | 骨架不冒充 native/真服验收 | 区分 stub/compiled/loaded/handshaken/observed；保留工具缺失与未执行的原始诊断，列出后续验收。 | 官方真服未验证；native 构建结果待 runtime 报告。 |
+| ID  | 需求与风险                                | 独立验证方法/实际证据                                                                                                                           | 最终状态与边界                                                                                                                                             |
+| --- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q01 | 版本/工具发现不能当安装或启动证明         | runtime 测试固定候选、只读 fs、缺组件、匹配合成 metadata/hash、路径/输入界限和 CLI；本 worktree 默认/strict 原始 JSON。                         | 最终 targeted/CI 通过；本地 source/SDK/runtime missing，真实能力 false。fingerprint 不是 artifact provenance。                                             |
+| Q02 | 固定输入不可变，原始数据不污染            | input 测试修改调用方/返回 snapshot，核对 input/hash/typed long；共享 fixture 比较原 project/history/world 全文件 SHA-256/长度 before/after。    | 最终 targeted/CI 通过；成功/故障/取消/恢复后原始哨兵均未变。仅独立 manager，不证明 Service 或真服存档集成。candidate 只保存。                              |
+| Q03 | profile/输入契约明确且不降级              | input 拒绝不可用 profile、runner/provenance override、错 ID/修订、非法 JSON/limits；MOCK_PROFILE 深冻。                                         | 最终通过；唯一 `mock-v1`，无真实 edition/精确版本 profile 或完整 Minecraft schema，不自动改变项目目标。                                                    |
+| Q04 | 单并发且 caller 不被长 runner 阻塞        | jobs gate、active/maxActive、start/list/inspect/records/queued 响应；取消未 settle 保留槽位；实际预算回调门控。                                 | 最终通过；只验证 manager，不能替代 Service 编辑队列/真实游戏进程、native watchdog 或 tick 精度。                                                           |
+| Q05 | 状态/runner 异常和终态一致                | jobs 捕获真实 writeTask 顺序，runner throw/非法 phase/提前 return 后 failed，下一 job 继续，terminal cancel 不改 completed。                    | 最终通过；metadata 状态机，不是 native load/enable 或游戏行为证据。                                                                                        |
+| Q06 | queued/active 重复取消不破坏单并发        | 并发重复 cancel、AbortSignal/run_closed、cancelled/inconclusive 持久化，后续 job 等 settle 才执行。                                             | 最终通过；没有 BDS/Java 进程树清理。fixture child 自行退出，无按 name kill。                                                                               |
+| Q07 | 重启恢复与发布崩溃安全                    | 真实 child queued/running+stale lock 恢复 interrupted；腐坏 summary/provenance 拒绝；四阶段 legacy UUID 和实际 input 已落盘/task 未发布 child。 | 原失败已红 -> 绿；最终通过。新 staging 整目录原子 publish；缺 task/staging 只诊断并保留/忽略，不删除未知 bytes。                                           |
+| Q08 | 严格 runId/安全文件路径                   | recording 对各 reader/cancel 的 traversal/Windows 特殊路径；records junction 指向原哨兵仍 unsafe_path，原 SHA 不变。                            | 最终通过；仅在测试新建 fixture 注入，不碰用户目录；unsafe_path 不被伪装成功。                                                                              |
+| Q09 | header/sequence/tick/payload 与全记录语义 | 合法并发 append/分页；错 protocol/header/phase/payload/tick/after final；页大小 1/2/3/直接 cursor2 的 tick 回退和无 final boundary。            | 原跨页/终态腐坏红 -> 绿，最终通过。流式审计整段而只保留有界页；坏记录 storage 拒绝且 summary/disk incomplete/inconclusive，不改已 completed 的 procedure。 |
+| Q10 | 记录/日志/查询有界，缺失不装完整          | 文件 count/bytes、overflow/drops、UTF-8 截断、page/游标/bytes；真缺段 incomplete；active 旧 file list gate；已知 drops 残段仍可读。             | 最终通过；竞态红 -> 绿，旧 list 不再与新 complete count 比较产生永久假缺段；真 overflow/drop 不强行要求 final 或宣称 complete。                            |
+| Q11 | 故障不污染输入或毒化后续调度              | throw、非法状态/seq、真实 records/task 路径 I/O 故障，原 project/history/world snapshot 不变，后续 job 完成。                                   | 最终通过；注入只破坏独立 fixture，没有执行 candidate，不验证真服退出/完整 watchdog。                                                                       |
+| Q12 | 完成/观察/判定/来源分开                   | completed != pass、scope=mock-metadata、authoritative=false；伪官方 provenance 拒绝；overflow/无观察/腐坏后 inconclusive。                      | 最终通过；record-corrupt 检出后已持久化 incomplete/inconclusive。没有 pass verdict，不等于 Minecraft 结果可信。                                            |
+| Q13 | 同一完整树可追溯构建/回归                 | 冻结 `0f3a43ab...` / `bf03e617...`；五命令实际 exit 0，targeted125/125，CI Rust14/14 + JS/TS204/204，D 盘隔离日志/target/temp。                 | 最终基础集成回归通过，原 core/runtime 均为祖先且内容 exact 一致；之后仅本 docs 改动。不是旧 worktree 结果或真服 M0-M7 验收。                               |
+| Q14 | native stub/compiled/loaded/observed 分层 | 源码/manifest/xmake 一致性、精确 `=26.60.13`、能力禁用和真实环境 blockers；既有 MCP schema/stdio 工具数量回归。                                 | 源码一致性通过；Bedrock native 未编译/未加载/未握手/未采集，BDS/Java 真服未启动。原 MCP 57 工具不变。                                                      |
 
 ## 3. 已执行检查与命令台账
 
@@ -52,20 +53,83 @@
 - runner 自动发现 `tests/*.test.(ts|mjs)`，server `tsconfig` 包含 `src/**/*.ts`；本轮不修改 package/test runner。
 - session TODO 工具返回 `No active session found`，改用团队共享任务逐项记录。QA-1 为矩阵；QA-2 为独立测试；QA-3 为实际构建/故障验证；QA-4 为最终证据与后续路线。
 
-### 集成命令（待执行，不是已通过）
+### 接续独立 QA 的实际树与已执行命令
 
-最终使用 QA 工作树内 `target/rehearsal-verify` 作为 `CARGO_TARGET_DIR`，避免碰用户主工作树的运行中 engine/构建锁。不杀无关进程，不按 Node/Java/BDS 名称批量终止，不 push。
+接续验证 worktree：`D:\workon\DynamicX\.snow\worktrees\team-1796453762853\rehearsal-final-qa`。本轮授权的本地 fast-forward、cherry-pick、定向 tests commit 和原成员祖先合并均已执行，无冲突、无 push：
 
-| 命令/检查 | 实际结果 | 证据范围 |
-| --- | --- | --- |
-| targeted rehearsal tests | 待 core/runtime 可测提交与实际命令 | 独立模块、mock、故障注入。 |
-| `npm run build` | 待全部成员提交同一 tree 后执行 | Rust release + server TypeScript + web 构建，不含 native 构建。 |
-| `cargo fmt --all --check` | 待执行 | Rust 格式。 |
-| `cargo clippy --workspace --all-targets -- -D warnings` | 待执行 | Rust 静态检查。 |
-| `npm run test:ci` | 待全部成员提交同一 tree 后执行 | 合成资源、Rust/native/Wasm/JS 回归，不代表官方真服。 |
-| native/plugin 构建与真实启动 | 未验证 | 需要匹配 SDK/编译工具、BDS/LL、握手与场景证据；不能用 mock 替代。 |
+| 阶段                       | 实际 commit / tree                                                                                    | 说明                                                                                                                    |
+| -------------------------- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| 保存全实现候选             | `b0edf676304633787802975c9385eef2f47b34fa` / `171b7e0ddb82f237e9414a7cd75d13ee9c945e64`               | 完整 core/runtime/四 tests/四 support/docs 的旧 QA 保存提交；第三轮和红色回归基线。                                     |
+| 原 core 限定修复           | `85b06ca405b6d3c9e241d5d1d7c55192fb0d27fe`；QA cherry-pick `0131155023d27bde22df1ca8fef65d0bad041d6c` | 只改 manager/storage；恢复原子 publish、旧列表竞态与整记录审计。                                                        |
+| QA tests 冻结              | `bafb3ec8aec9c095a704c222b2eb24a0f4944597` / `bf03e61706030012c469680860431c578035e2a0`               | 只改 jobs/recording/crash-child；post-fix125 通过后定向提交。                                                           |
+| 原成员祖先集成、五命令冻结 | `0f3a43ab9437a81925e67ef368a2da5fcf3ac22d` / `bf03e61706030012c469680860431c578035e2a0`               | 正常 merge 原 core85b06ca 与 runtime `64cc87730bf51c4ff82639c8b119ec5df61494dd`；前后业务 exact diff exit0，tree 未变。 |
+| 结果文档追加               | 此文件最后追加，独立 docs-only commit                                                                 | 不写自身提交 SHA；相对冻结 commit 的差异只能是此文件，代码/测试不再改。                                                 |
 
-最终结果必须填入真实退出码、测试数、失败/跳过原因和验证 tree；不引用其他 tree 的历史通过结果作为本轮集成通过。
+本轮新增代码树（23 文件；历史设计稿和原有 package/Service/catalog 不改）：
+
+```text
+apps/server/src/rehearsal/{index,manager,mock-runner,profiles,recording,storage,types,validation}.ts
+scripts/rehearsal-probe.mjs
+native/bedrock-rehearsal/{.gitignore,manifest.json,xmake.lua,src/NativePlugin.cpp,src/NativePlugin.h}
+tests/rehearsal-{input,jobs,recording,runtime}.test.ts
+tests/support/rehearsal-{api,crash-child,fixtures,probe}.ts
+docs/REHEARSAL_PROGRESS.md
+```
+
+日志精确根目录：`D:\workon\DynamicX\.snow\worktrees\team-1796453762853\rehearsal-final-qa\target\rehearsal-final-qa\logs`。下表文件名均相对此目录；每个命令旁保存 `.exit.txt`，`frozen-tree.txt` 记录代码树和隔离环境，`checksums.txt` 保存原始日志字节 SHA-256。日志在忽略的 target 中，不作为 Git 产物加入；原红色日志不覆盖。
+
+`CARGO_TARGET_DIR` 是本 worktree `target/rehearsal-final-qa/cargo/` 的绝对路径，`TEMP`/`TMP` 都是 `target/rehearsal-final-qa/tmp/` 的绝对路径，全部 D 盘。复用已有 workspace node_modules 解析和本地 Wasm std，没有 npm ci、大型工具安装、BDS/SDK 下载、清理用户数据/其他 worktree、按进程名终止或 push。故障 child 仅自行退出；CI 资源是合成格式 fixture，没有 Minecraft APK/Mojang 美术或真服。
+
+四文件 targeted 命令：
+
+```powershell
+node --import tsx --test --test-reporter=tap tests/rehearsal-input.test.ts tests/rehearsal-jobs.test.ts tests/rehearsal-recording.test.ts tests/rehearsal-runtime.test.ts
+```
+
+原候选新回归命令（PowerShell 正则 OR 位于代码围栏，不是表格分列）：
+
+```powershell
+node --import tsx --test --test-reporter=tap --test-name-pattern='execution budget|recovery preserves partial|active file snapshot|corrupt record ordering|rejects malformed protocol|missing initial/final observations|event/byte/count overflow' tests/rehearsal-jobs.test.ts tests/rehearsal-recording.test.ts
+node --import tsx --test --test-reporter=tap --test-name-pattern='after persisted input before task publication' tests/rehearsal-jobs.test.ts
+```
+
+| 命令/阶段                                               | 实际结果                                                                                                                           | 日志 / 证据范围                                                                                                                                                              |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 第三轮四文件，b0edf67 未改 tests                        | exit **1**；113 tests / 106 pass / 7 fail / 0 cancelled / 0 skipped；137193.3353ms。                                               | `targeted-round3.log`；5 叶+2 父失败，runtime 全通过，旧腐坏 summary/事件 8 叶通过。                                                                                         |
+| 原候选 + QA 修正/新增回归过滤                           | exit **1**；40 tests / 29 pass / 11 fail / 0 cancelled / 0 skipped；3455.1587ms。                                                  | `regression-before-fix.log`；旧断言/预算门控绿，新三类业务与无 final 语义红。                                                                                                |
+| 发布前实际写阶段 child crash 过滤                       | exit **1**；1 test / 0 pass / 1 fail；633.1302ms；child 自行 exit **0**。                                                          | `publish-crash-before-fix.log`；真实 input 已落盘且 SHA 核对后 root reopen 报 not_found。                                                                                    |
+| 新 fix + QA tests post-fix 四文件初检                   | exit **0**；125 tests / 125 pass / 0 fail / 0 cancelled / 0 skipped；5232.975ms。                                                  | `targeted-post-fix.log`；同一完整实现，未冻结 tests 初检，随后定向 commit。                                                                                                  |
+| 冻结集成 tree 四文件最终 targeted                       | exit **0**；125 tests / 125 pass / 0 fail / 0 cancelled / 0 skipped；5400.983ms。                                                  | `targeted-final.log`，SHA-256 `fa6f0833b0b1d3ef2557bea72f0424e1b466003934d6d0734638b9a85d036687`。                                                                           |
+| `npm run build`                                         | exit **0**；Rust release17.67s、server tsc、web tsc/Vite45modules 通过。                                                           | `build-final.log`，SHA-256 `c6d6224b0e35edefb25ce73b8a1d9e79bb50d8a6dc3cee1705227ddde8dc1b61`。不编译 Bedrock 插件。                                                         |
+| `cargo fmt --all --check`                               | exit **0**，无输出。                                                                                                               | `fmt-final.log`，空文件 SHA-256 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`。                                                                         |
+| `cargo clippy --workspace --all-targets -- -D warnings` | exit **0**；全目标 dev 检查 8.40s 通过。                                                                                           | `clippy-final.log`，SHA-256 `c174ef9f08bee26561f6589865f7a0e1696e55cf28bf89f11492836a44e182b7`。                                                                             |
+| `npm run test:ci`                                       | exit **0**；Rust14/14pass，bin/doc 各 0；22 份 JS/TS 共 204tests/204pass/0fail/0cancelled/0skipped；JS duration10534.5107ms。      | `test-ci-final.log`，SHA-256 `6631f85d0323f12cc14f171950734e6044f65b5ae96cd62820983e55e1230417`；Wasm520021bytes、no host imports、ABI1；既有 MCP stdio 握手/schema57 通过。 |
+| `node scripts/rehearsal-probe.mjs`                      | exit **0**；source/SDK/runtime missing，xmake/clangCl/cl/cmake/ninja 未发现；Node 可用，lip 仅路径发现未执行。全部真实能力 false。 | `probe-default.json`，SHA-256 `f0be759b9aefb33b031e2af39d08b8bea7c4d45eb39a70221a6885e7f989e54d`。只有本隔离 worktree 环境事实。                                             |
+| `node scripts/rehearsal-probe.mjs --strict`             | exit **1**，预期“未编译/未运行”诊断，**不是测试失败**。                                                                            | `probe-strict.json`，SHA-256 `6a8cf4c987c96ab962d6da7e21c8733e5038cfa5a03b4922b72f4730fdc04dfc`。                                                                            |
+| Bedrock native 编译/加载/握手/真服场景                  | **未执行、未验证**。                                                                                                               | 源码一致性测试和 DynamicX Rust native-engine 构建不等于 Bedrock 插件编译或 BDS 启动。                                                                                        |
+
+非阻塞诊断：build/CI 中 Cargo Windows bin/lib 产生 `dynamicx_engine.pdb` 输出同名碰撞 warning；实际退出码仍 0，不改原 package/engine 来消除历史警告。发布崩溃测试中的 `DYNAMICX_REHEARSAL_UNPUBLISHED_RUN` 是预期诊断；orphan/staging 内容保留的断言通过。PowerShell 对原生命令 stderr 附带的 `NativeCommandError` 包装不等同进程失败，以上按真实 LASTEXITCODE 记账。
+
+第三轮旧测试修正：fractional sequence 按更早协议边界返回 `invalid_event`；duplicate fixture 改为合法初始 header 的 sequence 重放以单独验证 `invalid_sequence`；缺 final 实际 reason 为 `final-keyframe-missing`；100ms 预算改为 runner gate 后触发 manager 实际预算 callback，辅助 deadline 保持真实，不用慢盘 IO 衡量 native tick/watchdog 精度。没有为旧断言回改业务。
+
+独立 disk 回归红 -> 绿：P1 四阶段 legacy UUID 和实际 input 落盘/task 未发布 child 不再阻断 root；P2 active 旧列表读取在 runner 完成后重新获取稳定列表，不再永久假缺段；P2 跨页 tick 回退/合法 header 但无 final 边界，无论页大小或直接 cursor 均 storage 拒绝且持久 summary 为 record-corrupt/incomplete/inconclusive，仍保留 procedure completed。已知 overflow/drop 残段可读但 incomplete；真正缺 segment 也持久 incomplete，不能把“检出坏记录”写成“记录完整”。
+
+原始数据实证：`tests/support/rehearsal-fixtures.ts` 将 `original/project.json`、`original/history.json`、`original/world/level.dat` 和 `original/world/db/CURRENT` 全部按长度+SHA-256 快照。成功、失败、取消、重启、写盘故障及路径攻击测试结束后比较 before/after，最终 targeted 和 CI 均通过原始哨兵未变断言。这只证明本轮独立 fixture，不冒充现有 Service/真实存档接线。
+
+### 当前实际 API 与使用边界
+
+- `apps/server/src/rehearsal/index.ts` 导出 `RehearsalManager`、`MOCK_PROFILE`、`createMockRunner`、`RehearsalError`、`DEFAULT_LIMITS` 及类型。使用 `await RehearsalManager.open({ dataRoot, runner?, limits? })`；`dataRoot` 必须是调用方明确选择的独立数据根。
+- 唯一可用 profile 是 `mock-v1`：`kind=mock`、`gameVersion=not-applicable`、`digestScope=mock-descriptor`、`loader=null`、`authoritative=false`；录制 true，replay/realTime/step false。摘要是 mock 描述，不是 BDS/loader/binary 摘要。
+- `start({ profileId, projectId, expectedUpdatedAt, projectSnapshot, candidateOperations, scenario })` 校验一致的 snapshot ID/修订和非空 version，接受 canonical JSON，首次 await 前深拷贝/冻结；返回 queued summary，不等待长 runner。`candidateOperations` **只保存，不执行、不模拟、不 apply**；项目版本不会自动提升为候选 BDS 版本，也没有完整 Minecraft schema/edition 校验。
+- `inspect(runId)`、`list({ offset?, limit? })`、`cancel(runId)`、`readInput(runId)`、`readEvents(runId, { afterSequence?, limit? })`、`readLogs(runId, { offset?, limit? })`、`close()` 是独立 manager API。结束的 snapshot 可见后还有短持久化队列；测试通过幂等 terminal `cancel` 等待冲刷，不能把首次见到 terminal 当成 fsync 承诺。
+- 状态为 queued -> preparing -> starting -> loading -> running -> collecting -> completed，另有 failed/cancelled/interrupted。单并发槽位和 root lock 在不合作 runner 真正 settle 前保留；取消/超时/close 可先更新终态，不承诺停止外部游戏进程。`close()` 的 `shutdownGraceMs` 只限制等待，不强杀任意 PID。
+- 输入与记录在 `dataRoot/rehearsals/`：创建时先在 `.dynamicx-rehearsal-staging-*` 写完整 input/task/records 后整目录 rename publish 到 runId；遗留 staging/缺 task 的 legacy UUID 目录保留并警告，不删除未知数据。已发布目录含不可变 `input.json`、原子替换 `task.json`、`records/<12 位 sequence>.json` 和有界 `diagnostics.ndjson`。runId 严格 UUID；普通目录/文件与链接检查，不提供任意路径访问。JSON typed 64 位值按 decimal string 原样保存，不是 NBT 解释器。
+- event 固定 8 字段：protocolVersion/runId/requestId/sequence/tick/phase/type/payload；初始与 final 为 keyframe，delta 只含唯一 key/before/after 的 changes。`readEvents` 无论 cursor/page 大小均流式校验整份有界记录，但只保留请求页；终态先冲刷短队列，active 旧列表跨完成时刷新，不阻塞长 runner。mock tick 仅合成 marker；不存在真实 localhost IPC、握手、游戏采集或状态重建/seek API。
+- `executionStatus` 与 `observationCompleteness`、`verdict`、`engineProvenance` 分离。正常 mock 可为 `completed + complete(mock-metadata) + not-evaluated`，溢出/缺帧/故障 incomplete/inconclusive；后来检出磁盘腐坏短队列持久化 record-corrupt，不改 procedure 已完成事实。**没有 pass verdict**，不提供真服替代成功。
+- 默认限制：输入 4 MiB / 1000 operations，1000 runs / 100 queued，10000 events / 每事件 64 KiB / 录制 64 MiB，log 1 MiB / 单条 4096 bytes / 1000 条，page 上限 100 项 / 1 MiB，pending 8，maxRunMs 60000 / shutdownGraceMs 1000。只允许下调；查询默认 limit 50。
+- 从项目根运行只读 probe：`node scripts/rehearsal-probe.mjs`；可选 `--project-root`、`--source-root`、`--sdk-root`、`--runtime-root`、`--cache-root`、`--strict`、`--help`。根参数只读现有路径，不自动 prepare/install/download。候选固定 BDS `1.26.60.6` / LL `26.60.13` / runtime-data `26.60.6-server.20` / LL source `b6b6bbf005203eea9eace18ce3e5967970a6795d`，fingerprint `243f9cf4c155cd1e7d9c5a9c6d76cccbbb5bcdfdb225080a75f2b6a82296c133` 仅 expected identity。
+- probe 即使合成 metadata、headers、hash 全匹配，也只输出 `metadata-match-unverified`，不是编译或真实启动。native manifest 的精确 LL 依赖是 `=26.60.13`；xmake 源码是 Windows/x64 生命周期骨架，不是已编译二进制。
+- 以上未接现有 Service、HTTP、MCP、SSE 或 WebUI；没有新增 `runtime_manage/rehearsal_*` 工具，原 MCP catalog **57 工具不变**。当前命令没有开启 Minecraft 真服。
 
 ## 4. 完整后续路线待办
 
@@ -82,10 +146,10 @@
 
 ### M1：通用任务与记录
 
-- [ ] 验证本轮实际交付的 profile、不可变输入、单并发 manager、状态/取消/恢复、mock 与记录界限；按实际结果更新矩阵。
-- [ ] 如本轮未交付：真实 localhost TCP/NDJSON IPC、随机握手、身份/版本核验与控制通道背压。
-- [ ] 如本轮未交付：启动/运行/收尾分段超时、watchdog、真实进程身份与仅本任务进程树清理。
-- [ ] 如本轮未交付：真实 keyframe/diff 采集、随机跳转重建、类型化 NBT/64 位精度、观察缺口与 assertion inconclusive。
+- [x] 本轮独立 mock 基础：profile、不可变输入、单并发 manager、状态/取消/恢复、记录界限、发布崩溃/读取竞态/跨页完整性与现有功能合成回归已验证；详见 Q01-Q14。此勾选不代表完整 M1 或真服已接入。
+- [ ] 仍未交付：真实 localhost TCP/NDJSON IPC、随机握手、身份/版本核验与控制通道背压。
+- [ ] 仍未交付：启动/运行/收尾分段超时、完整 watchdog、真实进程身份与仅本任务进程树清理；现有 mock 单预算不替代。
+- [ ] 仍未交付：真实 keyframe/diff 采集、随机跳转重建、类型化 NBT/64 位精度语义、观察缺口与 assertion inconclusive；现有 JSON 原样保存不替代。
 - [ ] 后续接入 Service 时证明编辑、查询、取消不被游戏运行占用全局队列；不能只以独立 manager 测试替代。
 
 ### M2：Bedrock 场景运行
