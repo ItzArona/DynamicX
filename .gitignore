@@ -12,3 +12,6 @@ test-results/
 
 # Local Minecraft input archives (not release sources)
 /*.apk
+
+# Local upstream checkouts and runtime tools
+/.local/
