@@ -183,19 +183,33 @@ export class RehearsalStorage {
   async createRun(summary: RunSummary, input: unknown): Promise<void> {
     await this.checkDirectory(this.runsRoot);
     const dir = this.runDir(summary.runId);
-    await mkdir(dir, { recursive: false });
+    const stagingDir = join(
+      this.runsRoot,
+      `.dynamicx-rehearsal-staging-${summary.runId}-${randomUUID()}`
+    );
+    await mkdir(stagingDir, { recursive: false });
     try {
-      await mkdir(this.recordsDir(summary.runId));
+      const existing = await lstat(dir).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        return undefined;
+      });
+      if (existing)
+        throw new RehearsalError("storage", "Rehearsal run already exists");
+      await mkdir(join(stagingDir, "records"));
       await this.atomicWrite(
-        this.inputPath(summary.runId),
+        join(stagingDir, "input.json"),
         JSON.stringify(input)
       );
       await this.atomicWrite(
-        this.taskPath(summary.runId),
+        join(stagingDir, "task.json"),
         JSON.stringify(summary)
       );
+      // Publish only after every required run file exists; a crash leaves an ignored staging dir.
+      await rename(stagingDir, dir);
     } catch (error) {
-      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(stagingDir, { recursive: true, force: true }).catch(
+        () => undefined
+      );
       throw error;
     }
   }
@@ -241,18 +255,48 @@ export class RehearsalStorage {
   async listRunIds(): Promise<string[]> {
     await this.checkDirectory(this.runsRoot);
     const entries = await readdir(this.runsRoot, { withFileTypes: true });
-    const runs = entries.filter((entry) => RUN_ID_PATTERN.test(entry.name));
-    if (runs.some((entry) => !entry.isDirectory() || entry.isSymbolicLink()))
+    for (const entry of entries)
+      if (entry.name.startsWith(".dynamicx-rehearsal-staging-"))
+        process.emitWarning(
+          `Ignoring unpublished rehearsal staging entry ${entry.name}`,
+          { code: "DYNAMICX_REHEARSAL_UNPUBLISHED_RUN" }
+        );
+    const candidates = entries.filter((entry) =>
+      RUN_ID_PATTERN.test(entry.name)
+    );
+    if (
+      candidates.some((entry) => !entry.isDirectory() || entry.isSymbolicLink())
+    )
       throw new RehearsalError(
         "unsafe_path",
         "Run path is not a real directory"
       );
+    const runs: string[] = [];
+    for (const entry of candidates) {
+      let task;
+      try {
+        task = await lstat(this.taskPath(entry.name));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        process.emitWarning(
+          `Ignoring rehearsal directory without a published task: ${entry.name}`,
+          { code: "DYNAMICX_REHEARSAL_UNPUBLISHED_RUN" }
+        );
+        continue;
+      }
+      if (!task.isFile() || task.isSymbolicLink())
+        throw new RehearsalError(
+          "unsafe_path",
+          "Run task is not a regular file"
+        );
+      runs.push(entry.name);
+    }
     if (runs.length > this.limits.maxRuns)
       throw new RehearsalError(
         "run_limit",
         "Existing rehearsal run count exceeds configured maxRuns"
       );
-    return runs.map((entry) => entry.name).sort();
+    return runs.sort();
   }
 
   async readTask(runId: string): Promise<RunSummary> {
