@@ -110,7 +110,20 @@ export class RehearsalManager {
 
   private async recover(): Promise<void> {
     for (const runId of await this.storage.listRunIds()) {
-      const summary = await this.storage.readTask(runId);
+      let summary: RunSummary;
+      try {
+        summary = await this.storage.readTask(runId);
+      } catch (error) {
+        if (error instanceof RehearsalError && error.code === "not_found") {
+          // Preserve unpublished legacy directories without letting them block valid runs.
+          process.emitWarning(
+            `Ignoring rehearsal directory without a published task: ${runId}`,
+            { code: "DYNAMICX_REHEARSAL_UNPUBLISHED_RUN" }
+          );
+          continue;
+        }
+        throw error;
+      }
       this.validateStoredSummary(summary, runId);
       if (!terminal.has(summary.executionStatus)) {
         summary.executionStatus = "interrupted";
@@ -772,6 +785,24 @@ export class RehearsalManager {
     return deepFreeze(cloneJson(stored)) as unknown as FixedInput;
   }
 
+  private async markRecordIssue(
+    run: ManagedRun,
+    reason: "record-segment-missing" | "record-corrupt",
+    error?: unknown
+  ): Promise<void> {
+    const apply = async () => {
+      const changed =
+        !run.summary.observationCompleteness.reasons.includes(reason);
+      this.incomplete(run.summary, reason);
+      if (error !== undefined && run.summary.error === undefined)
+        run.summary.error = this.errorText(error);
+      if (changed && !this.closed)
+        await this.persist(run).catch(() => undefined);
+    };
+    if (this.closed) await apply();
+    else await this.enqueue(run, apply);
+  }
+
   async readEvents(
     runId: string,
     options: ReadEventOptions = {}
@@ -781,31 +812,54 @@ export class RehearsalManager {
     const { limit } = this.page(0, options.limit);
     if (!Number.isSafeInteger(after) || after < 0)
       throw new RehearsalError("invalid_request", "Invalid event cursor");
-    const allFiles = await this.storage.readEventFiles(runId, 0);
-    if (
-      terminal.has(run.summary.executionStatus) &&
+    if (terminal.has(run.summary.executionStatus)) await run.tail;
+    let snapshot = structuredClone(run.summary);
+    let settled =
+      terminal.has(snapshot.executionStatus) &&
       !run.accepting &&
-      run.pending === 0 &&
-      (allFiles.length !== run.summary.recording.eventCount ||
-        (allFiles.length > 0 &&
-          Number(allFiles.at(-1)!.slice(0, 12)) !==
-            run.summary.recording.lastSequence))
-    ) {
-      const changed = !run.summary.observationCompleteness.reasons.includes(
-        "record-segment-missing"
-      );
-      this.incomplete(run.summary, "record-segment-missing");
-      if (changed && !this.closed)
-        await this.enqueue(run, () => this.persist(run).catch(() => undefined));
-    }
-    const files = allFiles.filter((file) => Number(file.slice(0, 12)) > after);
+      run.pending === 0;
     const events: ProtocolEvent[] = [],
       bytes = { count: 0 };
-    for (const file of files) {
-      if (events.length >= limit) break;
-      let event: ProtocolEvent;
-      try {
-        event = validateProtocolEvent(
+    let allFiles: string[];
+    try {
+      allFiles = await this.storage.readEventFiles(runId, 0);
+      // An active directory read may finish after the runner. Never compare its old list
+      // against new terminal counters; refresh only after the short write tail settles.
+      if (
+        !settled &&
+        terminal.has(run.summary.executionStatus) &&
+        !run.accepting
+      ) {
+        await run.tail;
+        snapshot = structuredClone(run.summary);
+        settled = terminal.has(snapshot.executionStatus) && run.pending === 0;
+        allFiles = await this.storage.readEventFiles(runId, 0);
+      }
+      const lastSequence = Number(allFiles.at(-1)?.slice(0, 12) ?? 0);
+      if (
+        settled &&
+        (allFiles.length > snapshot.recording.eventCount ||
+          lastSequence > snapshot.recording.lastSequence)
+      )
+        throw new RehearsalError(
+          "storage",
+          "Stored recording has unsupported segments"
+        );
+      const missing =
+        settled &&
+        (allFiles.length !== snapshot.recording.eventCount ||
+          lastSequence !== snapshot.recording.lastSequence);
+      if (missing) await this.markRecordIssue(run, "record-segment-missing");
+      let first: Pick<ProtocolEvent, "sequence" | "phase"> | undefined;
+      let previous:
+        | Pick<ProtocolEvent, "sequence" | "tick" | "phase">
+        | undefined;
+      let storedBytes = 0,
+        pageFull = false;
+      // Stream the bounded recording, retaining only the requested page. Validation is
+      // independent of the cursor so corrupt prefixes and final boundaries cannot hide.
+      for (const file of allFiles) {
+        const event = validateProtocolEvent(
           await this.storage.readEvent(runId, file),
           runId
         );
@@ -814,32 +868,84 @@ export class RehearsalManager {
             "storage",
             "Stored event sequence does not match its segment"
           );
-        const previous = events.at(-1);
         if (
           previous &&
-          (event.tick < previous.tick || previous.phase === "final")
+          (event.sequence <= previous.sequence ||
+            event.tick < previous.tick ||
+            previous.phase === "final")
         )
           throw new RehearsalError(
             "storage",
             "Stored event ordering is invalid"
           );
-      } catch (error) {
-        throw new RehearsalError(
-          "storage",
-          `Stored event is invalid: ${this.errorText(error)}`
-        );
+        storedBytes += jsonBytes(event);
+        if (storedBytes > this.limits.maxRecordingBytes)
+          throw new RehearsalError(
+            "storage",
+            "Stored recording exceeds its byte limit"
+          );
+        first ??= { sequence: event.sequence, phase: event.phase };
+        previous = {
+          sequence: event.sequence,
+          tick: event.tick,
+          phase: event.phase,
+        };
+        if (event.sequence > after && !pageFull) {
+          if (events.length >= limit || !this.fitPage(bytes, event))
+            pageFull = true;
+          else events.push(event);
+        }
       }
-      if (!this.fitPage(bytes, event)) break;
-      events.push(event);
+      if (settled && !missing) {
+        if (
+          storedBytes !== snapshot.recording.storedBytes ||
+          lastSequence - allFiles.length > snapshot.recording.droppedEvents
+        )
+          throw new RehearsalError(
+            "storage",
+            "Stored recording accounting is invalid"
+          );
+        const requireBoundaries =
+          snapshot.executionStatus === "completed" &&
+          snapshot.recording.droppedEvents === 0 &&
+          !snapshot.observationCompleteness.reasons.includes(
+            "initial-keyframe-missing"
+          ) &&
+          !snapshot.observationCompleteness.reasons.includes(
+            "final-keyframe-missing"
+          );
+        if (
+          requireBoundaries &&
+          (first?.sequence !== 1 ||
+            first.phase !== "initial" ||
+            previous?.phase !== "final")
+        )
+          throw new RehearsalError(
+            "storage",
+            "Completed recording lacks initial/final keyframes"
+          );
+      }
+    } catch (error) {
+      if (error instanceof RehearsalError && error.code === "page_too_small")
+        throw error;
+      await this.markRecordIssue(run, "record-corrupt", error);
+      if (error instanceof RehearsalError && error.code === "unsafe_path")
+        throw error;
+      throw new RehearsalError(
+        "storage",
+        `Stored recording is invalid: ${this.errorText(error)}`
+      );
     }
     const next = events.at(-1)?.sequence ?? after;
-    const hasMore = files.some((file) => Number(file.slice(0, 12)) > next);
+    const hasMore = allFiles.some((file) => Number(file.slice(0, 12)) > next);
     return {
       events,
       nextAfterSequence: hasMore ? next : null,
       hasMore,
       observationCompleteness: structuredClone(
-        run.summary.observationCompleteness
+        run.summary.observationCompleteness.status === "incomplete"
+          ? run.summary.observationCompleteness
+          : snapshot.observationCompleteness
       ),
     };
   }
