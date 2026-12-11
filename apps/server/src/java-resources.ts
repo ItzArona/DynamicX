@@ -51,7 +51,7 @@ const ID = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/,
   UUID = /^[a-f0-9-]{36}$/;
 const FACES = ["up", "down", "north", "south", "east", "west"] as const;
 const accepted = (p: string) =>
-  /^(?:assets\/[a-z0-9_.-]+\/(?:blockstates|models)\/[a-z0-9_./-]+\.json|assets\/[a-z0-9_.-]+\/textures\/[a-z0-9_./-]+\.png(?:\.mcmeta)?|reports\/blocks\.json|version\.json|pack\.mcmeta|META-INF\/(?:neoforge\.)?mods\.toml)$/.test(
+  /^(?:assets\/[a-z0-9_.-]+\/(?:blockstates|models|lang)\/[a-z0-9_./-]+\.json|assets\/[a-z0-9_.-]+\/textures\/[a-z0-9_./-]+\.png(?:\.mcmeta)?|reports\/blocks\.json|version\.json|pack\.mcmeta|META-INF\/(?:neoforge\.)?mods\.toml)$/.test(
     p
   );
 const safe = (p: string) => {
@@ -256,16 +256,28 @@ export class JavaResources {
           source: restorePath(pack.source, this.root, this.data),
         });
       }
-    const root = process.env.DYNAMICX_JAVA_RESOURCES
-      ? resolve(this.root, process.env.DYNAMICX_JAVA_RESOURCES)
-      : join(this.root, "MinecraftJava-Resources");
+    const resRoot = process.env.DYNAMICX_RES_ROOT
+      ? resolve(this.root, process.env.DYNAMICX_RES_ROOT)
+      : join(this.root, ".dynamicx-res");
+    const roots = process.env.DYNAMICX_JAVA_RESOURCES
+      ? [resolve(this.root, process.env.DYNAMICX_JAVA_RESOURCES)]
+      : [
+          join(resRoot, "resources", "java"),
+          join(this.root, "MinecraftJava-Resources"),
+        ];
     for (const version of JAVA_VERSIONS)
       if (!this.base(version)) {
-        const dir = join(root, version),
-          jar = join(root, version + ".jar");
-        if (existsSync(join(dir, "version.json")))
-          await this.import(version, dir);
-        else if (existsSync(jar)) await this.import(version, jar);
+        for (const root of roots) {
+          const dir = join(root, version),
+            jar = join(root, version + ".jar");
+          if (existsSync(join(dir, "version.json"))) {
+            await this.import(version, dir);
+            break;
+          } else if (existsSync(jar)) {
+            await this.import(version, jar);
+            break;
+          }
+        }
       }
   }
   private async save() {

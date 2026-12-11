@@ -26,10 +26,15 @@ export interface Project {
   entities: Entity[];
   metadata: Record<string, unknown>;
 }
-export interface TextureAnimation { ticksPerFrame: number; width?: number; height?: number; frames?: {index:number;time:number}[] }
+export interface TextureAnimation {
+  ticksPerFrame: number;
+  width?: number;
+  height?: number;
+  frames?: { index: number; time: number }[];
+}
 export interface BlockDefinition {
-  animations?: Record<string,TextureAnimation>;
-  textureReuse?: {edition:string;version:string;name:string};
+  animations?: Record<string, TextureAnimation>;
+  textureReuse?: { edition: string; version: string; name: string };
   name: string;
   faces: Partial<
     Record<"up" | "down" | "north" | "south" | "east" | "west", string>
@@ -44,13 +49,18 @@ export interface BlockDefinition {
   defaultStates?: Record<string, State>;
   stateValues?: Record<string, string[]>;
   facesResolved?: boolean;
-  stateSchemaSource?: 'reports' | 'assets';
+  stateSchemaSource?: "reports" | "assets";
   available?: boolean | null;
   version?: string;
   resourceVersion?: string | null;
-  resourceMode?: "exact" | "shared" | "missing";
+  resourceMode?: "exact" | "shared" | "java-shared" | "missing";
+  resourceEdition?: "bedrock" | "java";
 }
-export const BEDROCK_VERSIONS = ["1.26.62.1", "1.26.0.2", "1.20.12.01"] as const;
+export const BEDROCK_VERSIONS = [
+  "1.26.62.1",
+  "1.26.0.2",
+  "1.20.12.01",
+] as const;
 export const JAVA_VERSIONS = ["1.21.1", "1.20.1"] as const;
 export const VERSIONS = [...BEDROCK_VERSIONS, ...JAVA_VERSIONS] as const;
 export const isJava = (version: string) =>

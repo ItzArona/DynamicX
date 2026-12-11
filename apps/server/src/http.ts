@@ -5,6 +5,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { Service } from "./service.js";
 import { LATEST_VERSION } from "./types.js";
 import { embedded, embeddedAsset } from "./runtime.js";
+import { OnboardingConflictError } from "./onboarding.js";
 
 function json(res: ServerResponse, status: number, value: unknown) {
   const body = JSON.stringify(value);
@@ -113,6 +114,45 @@ export function createHttp(service: Service) {
           );
           return;
         }
+        if (
+          path === "/api/onboarding/install" ||
+          path === "/api/onboarding/start"
+        ) {
+          const data = await body(req);
+          try {
+            const job = service.onboarding.startInstall(data);
+            json(res, 200, { job, status: service.onboarding.getStatus() });
+          } catch (error) {
+            if (error instanceof OnboardingConflictError) {
+              json(res, 409, {
+                error: error.message,
+                job: error.job,
+                status: service.onboarding.getStatus(),
+              });
+              return;
+            }
+            throw error;
+          }
+          return;
+        }
+        if (path === "/api/onboarding/cancel") {
+          const data = await body(req);
+          const job = service.onboarding.cancelJob(
+            typeof data?.jobId === "string" ? data.jobId : undefined
+          );
+          json(res, 200, {
+            ok: true,
+            job,
+            status: service.onboarding.getStatus(),
+          });
+          return;
+        }
+        if (path === "/api/onboarding/import-apk") {
+          const data = await body(req);
+          const result = await service.onboarding.importApk(data);
+          json(res, 200, result);
+          return;
+        }
         if (path.startsWith("/api/tools/")) {
           json(
             res,
@@ -131,6 +171,20 @@ export function createHttp(service: Service) {
       }
       if (path === "/api/session") {
         json(res, 200, { token: service.sessionToken });
+        return;
+      }
+      if (path === "/api/onboarding/status") {
+        json(res, 200, service.onboarding.getStatus());
+        return;
+      }
+      if (path.startsWith("/api/onboarding/jobs/")) {
+        const jobId = path.slice("/api/onboarding/jobs/".length);
+        const job = service.onboarding.getJob(jobId);
+        if (!job) {
+          json(res, 404, { error: "任务不存在" });
+          return;
+        }
+        json(res, 200, { job });
         return;
       }
       if (path === "/api/status") {
