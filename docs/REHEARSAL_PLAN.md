@@ -1,6 +1,6 @@
 # 真实运行时预演实施计划
 
-状态：设计稿，尚未实现真实运行时后端。日期：2026-12-05。
+状态：历史设计稿（2026-12-05）。**2026-12-11 状态更新**：M0 原生插件关键验证（opt-in `LoopbackGuard` 与本机认证 `IpcServer`，在真实 BDS `1.26.60.6` + LeviLamina `26.60.13` 上实测通过）、M1 独立 `mock-v1` 基础，以及 `.dynamicx-res/` 目录收敛与 WebUI Onboarding 已合并至 `main`；`RehearsalManager` 仍为 `kind: 'mock'`，`stepping: false`，Bedrock M2/M3 接线、Java M4/M5 观测 Mod 与新增 MCP 工具均尚未实现，最新实测证据与待办见 [REHEARSAL_PROGRESS.md](REHEARSAL_PROGRESS.md)。
 
 ## 1. 目标与取舍
 
@@ -100,8 +100,9 @@ Java 进程 + 观测 Mod      BDS + LL + C++ 插件
     显式 apply 草案，并校验原项目修订
 ```
 
-### 目录与准备流程（拟新增）
+### 目录与准备流程（拟新增；`.dynamicx-res/` 资源与外部服务端目录布局及 WebUI Onboarding 已于 2026-12-11 落地）
 
+- `.dynamicx-res/`（可用 `DYNAMICX_RES_ROOT` 覆盖）：已落地的统一资源与外部服务端根，包含 `resources/{java,bedrock}/`、`servers/{java,bedrock}/`、`cache/downloads/`，并兼容旧 `MinecraftJava-Resources/` 与 `MinecraftBE-Resources/`。
 - `.local/LeviLamina/`：上游源码；只在需要加载器补丁时重建整个加载器。
 - `.local/tools/`：可选便携构建工具；优先发现已安装版本，不改用户全局配置。
 - `<data>/runtimes/`：BDS、Java、加载器、观测插件、下载缓存、实际依赖锁定和已初始化模板。

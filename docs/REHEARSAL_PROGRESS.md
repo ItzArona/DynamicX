@@ -1,8 +1,41 @@
 # 真实运行时预演：实施进度与证据审计
 
-日期：2026-12-05。状态：本轮 team 并行交付的 M0/M1 基础模块及独立 QA 已完成，冻结代码树的 targeted/build/fmt/clippy/CI 全部通过；**不是完整 M0-M7 里程碑验收，也不是真实 Minecraft 预演已可用**。用户本轮目标是记录 TODO 并开始 team 拆分并行实现，不是一次交付完整真服。
+日期：2026-12-11（历史 M0/M1 基础审计基线：2026-12-05）。状态：Bedrock M0 原生插件关键能力（opt-in `LoopbackGuard` 与本机认证 `IpcServer`）已在真实 BDS `1.26.60.6` + LeviLamina `26.60.13` 上完成实测并合并到 `main`，`.dynamicx-res/` 目录收敛、Java-to-Bedrock 共享资源回退与 WebUI Onboarding 引导亦已合并。**当前仍不是完整 M0–M7 里程碑验收：`RehearsalManager` 仍为 `mock-v1`（`kind: 'mock'`），`stepping: false`，Bedrock M2/M3 runner 接线与 Java M4/M5 观测 Mod 均未实现，MCP 保持 57 个工具不变。**
 
-历史设计和验收标准见 [REHEARSAL_PLAN.md](REHEARSAL_PLAN.md)。本文件只追加本轮实际交付、证据与缺口，不改写该历史设计稿。
+历史设计和验收标准见 [REHEARSAL_PLAN.md](REHEARSAL_PLAN.md)。本文件按时间顺序记录已验证交付、实测证据与诚实边界。
+
+## 0. 2026-12-11 增量进展（已合并至 `main`）
+
+### 0.1 Bedrock M0 原生插件真服实测（BDS `1.26.60.6` + LeviLamina `26.60.13`）
+
+- **Opt-in `LoopbackGuard`**（`native/bedrock-rehearsal/src/LoopbackGuard.h` / `.cpp`）：
+  - 通过环境变量 `DYNAMICX_REHEARSAL_LOOPBACK_ONLY=1` 按需开启（未设置时保持 inert）；在 BDS 网络初始化前通过 LeviLamina `ll::memory::hook` 挂钩 `ws2_32!bind`，将通配符地址绑定改写为回环地址。
+  - 在真实 BDS `1.26.60.6` + LeviLamina `26.60.13` 上完成 A/B 对照实测：
+    - `inert` 组绑定 `UDP 0.0.0.0:7551` 与 `[::]:7551`；
+    - `active` 组将全部 4 次通配符绑定改写为 `UDP [::1]:7551`，`nonLoopbackBindings=[]`，`rewrittenCount=4`，`blockedCount=0`，卸载时 `unhook=true` 干净恢复。
+  - **边界说明**：`LoopbackGuard` 仅隔离服务端监听/绑定套接字；`online-mode=true` 下的出站网络流量属于独立维度，不由此 Hook 拦截。
+- **Opt-in 本机认证 `IpcServer`**（`native/bedrock-rehearsal/src/IpcServer.h` / `.cpp`）：
+  - 仅在同时设置 `DYNAMICX_REHEARSAL_IPC_PORT` 与 `DYNAMICX_REHEARSAL_IPC_TOKEN` 时启用（缺任一项或非法配置时保持禁用并记错）；仅监听 `127.0.0.1` 并启用 `SO_EXCLUSIVEADDRUSE`，采用常量时间令牌校验与 NDJSON 协议 v1。
+  - 已实现并验证 `handshake`、`ping`、`get_spawn`、`get_block` 命令；世界读取操作通过 `ll::thread::ServerThreadExecutor` 派发至服务端主线程执行；未加载区块诚实返回 `CHUNK_UNLOADED`，不强制触发区块生成。
+  - 已在真实 BDS `1.26.60.6` + LeviLamina `26.60.13` 上完成实测，并通过 20/20 单元测试。
+  - `native/bedrock-rehearsal/manifest.json` 能力声明为 `ipc=opt-in;handshake=opt-in;blockObservation=opt-in;loopbackGuard=opt-in;realExecution=false;stepping=false`。
+
+### 0.2 `.dynamicx-res/` 资源收敛、共享资源回退与 WebUI Onboarding
+
+- **统一目录布局**：新增 `.dynamicx-res/`（可用 `DYNAMICX_RES_ROOT` 覆盖），划分 `resources/java/`、`resources/bedrock/`、`servers/java/`、`servers/bedrock/`、`cache/downloads/`；保留对旧目录 `MinecraftJava-Resources/` 与 `MinecraftBE-Resources/` 的向后兼容。
+- **Java-to-Bedrock 共享资源适配器**：引入 `resourceMode: "java-shared"` 回退，导入一套 Java 原版客户端资源后即可同时支持 Java 与 Bedrock 的纹理预览与编辑，无需 Bedrock APK（仍支持可选导入官方 APK）。
+- **WebUI 自动检测与 Onboarding 弹窗**（`apps/server/src/onboarding.ts`、`apps/web/src/components/OnboardingModal.tsx`）：支持 `Official` 与 `BMCLAPI` 下载源，进程内代理读取 `DYNAMICX_PROXY_URL`（默认 `http://127.0.0.1:7890`），通过 `/api/onboarding/status`、`/api/onboarding/install`（`/api/onboarding/start`）、`/api/onboarding/jobs/:id`、`/api/onboarding/cancel`、`/api/onboarding/import-apk` 与 `/api/events`（SSE）驱动引导安装与进度展示。
+
+### 0.3 当前诚实边界（未改变）
+
+- `stepping: false`：尚未实现真实 tick 边界暂停或单步推进。
+- `RehearsalManager` 仍仅接入 `mock-v1`（`kind: 'mock'`），尚未将 BDS/LL 原生 IPC 或进程生命周期接到 `RehearsalManager` / `Service`。
+- Bedrock M2/M3 场景运行与回放接线、Java M4/M5 真实引擎观测 Mod（NeoForge 1.21.1 / Forge 1.20.1）均尚未实现。
+- MCP 工具目录保持 **57 个工具**不变，未新增 `runtime_manage` / `rehearsal_*` 工具。
+
+---
+
+以下第 1–3 节保留 2026-12-05 首轮 M0/M1 基础模块与独立 QA 审计记录。
 
 ## 1. 本轮范围与验证等级
 
@@ -138,17 +171,16 @@ node --import tsx --test --test-reporter=tap --test-name-pattern='after persiste
 
 ### M0：环境与 Bedrock 真服 PoC
 
-- [ ] 固定并核实 BDS `1.26.60.6` / LeviLamina `26.60.13` 与 runtime-data 的真实解析版本、摘要和来源。
-- [ ] 补齐 xmake/LLVM/SDK；在隔离目录编译原生插件，记录真实编译命令/输出。
-- [ ] 启动匹配真服，验证 load/enable/disable、独立世界、仅本机握手、断开和退出。
-- [ ] 实测 engine tick/subTick 对应关系、采样阶段、服务器线程调度、输入时序与预热边界。
-- [ ] 观察拉杆/按钮、方块、容器/NBT-only 与实体；保存初始状态、序号变化及最终快照。
+- [x] 固定并核实 BDS `1.26.60.6` / LeviLamina `26.60.13` 组合，完成原生插件编译并在真服加载/启用/卸载验证。
+- [x] 验证仅本机隔离与控制通道：opt-in `LoopbackGuard`（`DYNAMICX_REHEARSAL_LOOPBACK_ONLY=1`，4/4 通配符绑定改写为 `[::1]:7551`、`unhook=true`）与 opt-in 本机认证 `IpcServer`（`127.0.0.1` + `SO_EXCLUSIVEADDRUSE`、NDJSON v1、`handshake`/`ping`/`get_spawn`/`get_block`、`ServerThreadExecutor` 派发、`CHUNK_UNLOADED` 诚实返回）。
+- [ ] 实测 engine tick/subTick 对应关系、采样阶段、输入时序与预热边界。
+- [ ] 观察拉杆/按钮、方块变更流、容器/NBT-only 与实体；保存初始状态、序号变化及最终快照。
 - [ ] 与同版本原版 BDS 对照；证明原项目/原存档不变，再讨论新增正式项目目标。
 
 ### M1：通用任务与记录
 
-- [x] 本轮独立 mock 基础：profile、不可变输入、单并发 manager、状态/取消/恢复、记录界限、发布崩溃/读取竞态/跨页完整性与现有功能合成回归已验证；详见 Q01-Q14。此勾选不代表完整 M1 或真服已接入。
-- [ ] 仍未交付：真实 localhost TCP/NDJSON IPC、随机握手、身份/版本核验与控制通道背压。
+- [x] 独立 mock 基础：profile、不可变输入、单并发 manager、状态/取消/恢复、记录界限、发布崩溃/读取竞态/跨页完整性与现有功能合成回归已验证；详见 Q01-Q14。此勾选不代表完整 M1 或真服已接入（`RehearsalManager` 仍为 `kind: 'mock'`）。
+- [ ] 仍未交付：Node 侧客户端接入真实 localhost TCP/NDJSON IPC、控制通道背压与 `RehearsalManager` 真服 runner 接线（原生插件侧已具备 `handshake`/`ping`/`get_spawn`/`get_block`）。
 - [ ] 仍未交付：启动/运行/收尾分段超时、完整 watchdog、真实进程身份与仅本任务进程树清理；现有 mock 单预算不替代。
 - [ ] 仍未交付：真实 keyframe/diff 采集、随机跳转重建、类型化 NBT/64 位精度语义、观察缺口与 assertion inconclusive；现有 JSON 原样保存不替代。
 - [ ] 后续接入 Service 时证明编辑、查询、取消不被游戏运行占用全局队列；不能只以独立 manager 测试替代。
