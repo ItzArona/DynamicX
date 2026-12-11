@@ -4,11 +4,10 @@
   "version": "0.0.1",
   "type": "native",
   "description": "Lifecycle skeleton only. Not a verified real Minecraft rehearsal backend.",
-  "dependencies": [
-    { "name": "LeviLamina", "version": "=26.60.13" }
-  ],
+  "dependencies": [],
   "extraInfo": {
     "dynamicxProfile": "bedrock-bds-1.26.60.6-ll-26.60.13",
+    "dynamicxLoaderVersion": "26.60.13",
     "dynamicxUpstreamCommit": "b6b6bbf005203eea9eace18ce3e5967970a6795d",
     "dynamicxCapabilities": "ipc=false;handshake=false;realExecution=false;observation=false;stepping=false"
   }

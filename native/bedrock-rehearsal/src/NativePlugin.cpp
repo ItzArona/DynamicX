@@ -1,5 +1,6 @@
 #include "NativePlugin.h"
 
+#include "ll/api/Versions.h"
 #include "ll/api/mod/RegisterHelper.h"
 
 namespace dynamicx::rehearsal {
@@ -14,13 +15,21 @@ bool NativePlugin::load() {
     if (!self) {
         return false;
     }
+    // The preloaded loader is not a candidate in LL's ordinary mod dependency graph.
+    auto const loaderVersion = ll::getLoaderVersion();
+    if (loaderVersion.major != 26 || loaderVersion.minor != 60 || loaderVersion.patch != 13
+        || loaderVersion.preRelease.has_value()) {
+        self->getLogger().error("Expected release LeviLamina 26.60.13; found {}.", loaderVersion.to_string());
+        return false;
+    }
     mSelf = self;
     self->getLogger().warn(
         "DynamicX rehearsal lifecycle skeleton only: no IPC, world observation, real execution or stepping."
     );
+    self->getLogger().info("Running loader version accepted: LeviLamina {}.", loaderVersion.to_string());
     self->getLogger().info(
-        "Expected candidate: BDS 1.26.60.6; LeviLamina 26.60.13; runtime-data 26.60.6-server.20. "
-        "The running engine version and ABI have not been verified."
+        "Expected candidate: BDS 1.26.60.6; runtime-data 26.60.6-server.20. "
+        "Loader version check is not an artifact, BDS or full ABI verification."
     );
     return true;
 }

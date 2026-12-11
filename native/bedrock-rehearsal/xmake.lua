@@ -11,27 +11,6 @@ option("sdk_root")
     set_description("Explicit pre-aggregated LL 26.60.13 server SDK; never downloaded automatically")
 option_end()
 
-local function require_relative_file(root, value, label)
-    assert(type(value) == "string" and #value > 0, label .. " must be a relative SDK path")
-    assert(not path.is_absolute(value) and not value:find(":", 1, true), label .. " must be relative")
-    for part in value:gmatch("[^/\\]+") do
-        assert(part ~= "..", label .. " must stay inside the SDK root")
-    end
-    local absolute = path.join(root, value)
-    assert(os.isfile(absolute), label .. " is missing: " .. absolute)
-    return absolute
-end
-
-local function require_relative_directory(root, value, label)
-    assert(type(value) == "string" and #value > 0, label .. " must be a relative SDK directory")
-    assert(not path.is_absolute(value) and not value:find(":", 1, true), label .. " must be relative")
-    for part in value:gmatch("[^/\\]+") do
-        assert(part ~= "..", label .. " must stay inside the SDK root")
-    end
-    local absolute = path.join(root, value)
-    assert(os.isdir(absolute), label .. " is missing: " .. absolute)
-    return absolute
-end
 
 target("DynamicXBedrockRehearsal")
     set_kind("shared")
@@ -49,7 +28,27 @@ target("DynamicXBedrockRehearsal")
 
     on_load(function (target)
         import("core.base.json")
-        import("core.base.hash")
+        local function require_relative_file(root, value, label)
+            assert(type(value) == "string" and #value > 0, label .. " must be a relative SDK path")
+            assert(not path.is_absolute(value) and not value:find(":", 1, true), label .. " must be relative")
+            for part in value:gmatch("[^/\\]+") do
+                assert(part ~= "..", label .. " must stay inside the SDK root")
+            end
+            local absolute = path.join(root, value)
+            assert(os.isfile(absolute), label .. " is missing: " .. absolute)
+            return absolute
+        end
+
+        local function require_relative_directory(root, value, label)
+            assert(type(value) == "string" and #value > 0, label .. " must be a relative SDK directory")
+            assert(not path.is_absolute(value) and not value:find(":", 1, true), label .. " must be relative")
+            for part in value:gmatch("[^/\\]+") do
+                assert(part ~= "..", label .. " must stay inside the SDK root")
+            end
+            local absolute = path.join(root, value)
+            assert(os.isdir(absolute), label .. " is missing: " .. absolute)
+            return absolute
+        end
         local configured = get_config("sdk_root")
         assert(configured and #configured > 0, "Missing SDK. Run the read-only scripts/rehearsal-probe.mjs first, then configure --sdk_root=<explicit aggregated SDK>. No download or install is performed.")
         local root = path.absolute(configured)
@@ -71,10 +70,10 @@ target("DynamicXBedrockRehearsal")
         assert(type(hashes) == "table" and type(hashes.importLibrary) == "string" and #hashes.importLibrary == 64 and hashes.importLibrary:match("^[a-f0-9]+$"), "SDK import-library SHA-256 declaration missing")
         local include = require_relative_directory(root, metadata.includeRoot, "SDK include root")
         local transitive = require_relative_directory(root, metadata.transitiveIncludeRoot, "SDK transitive include root")
-        for _, header in ipairs({"ll/api/mod/RegisterHelper.h", "ll/api/mod/NativeMod.h", "ll/api/io/Logger.h"}) do
+        for _, header in ipairs({"ll/api/mod/RegisterHelper.h", "ll/api/mod/NativeMod.h", "ll/api/io/Logger.h", "ll/api/Versions.h", "ll/api/memory/MemoryOperators.h"}) do
             require_relative_file(include, header, "SDK public header")
         end
-        for _, header in ipairs({"ll/api/mod/Mod.h", "ll/api/mod/Manifest.h", "ll/api/base/Macro.h", "ll/api/utils/SystemUtils.h", "fmt/core.h", "fmt/format.h"}) do
+        for _, header in ipairs({"ll/api/mod/Mod.h", "ll/api/mod/Manifest.h", "ll/api/base/Macro.h", "ll/api/utils/SystemUtils.h", "ll/api/memory/Memory.h", "mc/deps/core/memory/IMemoryAllocator.h", "fmt/core.h", "fmt/format.h"}) do
             require_relative_file(transitive, header, "SDK transitive header")
         end
         assert(metadata.transitiveHeaders == nil or (type(metadata.transitiveHeaders) == "table" and #metadata.transitiveHeaders <= 128), "transitiveHeaders must contain at most 128 paths")
@@ -86,12 +85,12 @@ target("DynamicXBedrockRehearsal")
         local observed_hash = hash.sha256(import_library)
         assert(observed_hash and observed_hash:lower() == hashes.importLibrary, "SDK import library SHA-256 mismatch")
         target:add("includedirs", include, transitive)
-        target:add("ldflags", import_library, {force = true})
+        target:add("shflags", import_library, {force = true})
         assert(metadata.linkLibraries == nil or (type(metadata.linkLibraries) == "table" and #metadata.linkLibraries <= 64), "linkLibraries must contain at most 64 paths")
         for _, library in ipairs(metadata.linkLibraries or {}) do
             local absolute = require_relative_file(root, library, "Declared SDK link library")
             assert(absolute:lower():match("%.lib$"), "Declared SDK link library must be a .lib file")
-            target:add("ldflags", absolute, {force = true})
+            target:add("shflags", absolute, {force = true})
         end
         cprint("${yellow}SDK metadata and import-library hash matched; full transitive closure, import ABI and runtime provenance remain unverified until a real build and isolated startup.${clear}")
     end)

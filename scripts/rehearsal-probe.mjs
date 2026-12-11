@@ -54,12 +54,16 @@ export const SDK_INCLUDE_HEADERS = freeze([
   'll/api/mod/RegisterHelper.h',
   'll/api/mod/NativeMod.h',
   'll/api/io/Logger.h',
+  'll/api/Versions.h',
+  'll/api/memory/MemoryOperators.h',
 ]);
 export const SDK_TRANSITIVE_HEADERS = freeze([
   'll/api/mod/Mod.h',
   'll/api/mod/Manifest.h',
   'll/api/base/Macro.h',
   'll/api/utils/SystemUtils.h',
+  'll/api/memory/Memory.h',
+  'mc/deps/core/memory/IMemoryAllocator.h',
   'fmt/core.h',
   'fmt/format.h',
 ]);
@@ -376,7 +380,9 @@ async function probeRuntime(fs, root) {
   let loaderManifestMatches = false;
   try {
     const value = JSON.parse(manifest.text || 'null');
-    loaderManifestMatches = value?.name === 'LeviLamina' && value?.version === identity.loader.version && value?.type === 'native';
+    // The pinned loader is preloaded by PreLoader; ordinary mods use a different type.
+    loaderManifestMatches = value?.name === 'LeviLamina' && value?.version === identity.loader.version
+      && value?.type === 'preload-native' && value?.entry === 'LeviLamina.dll';
   } catch { /* An invalid manifest is reported separately without executing it. */ }
   const missing = files.filter(file => !file.present).map(file => file.path);
   if (!manifest.present) missing.push(manifest.path);
@@ -385,7 +391,7 @@ async function probeRuntime(fs, root) {
   if (!meta.valid) blockers.push({ code: 'RUNTIME_METADATA_MISSING_OR_INVALID', message: 'Runtime versions and artifact digests have not been pinned' });
   else if (!meta.profileMatches) blockers.push({ code: 'RUNTIME_PROFILE_MISMATCH', message: 'Runtime metadata does not match the fixed profile' });
   if (missing.length) blockers.push({ code: 'RUNTIME_FILES_MISSING', message: 'BDS or loader artifacts are missing' });
-  if (!loaderManifestMatches) blockers.push({ code: 'RUNTIME_LOADER_MANIFEST_UNVERIFIED', message: 'Loader manifest does not declare the exact loader version' });
+  if (!loaderManifestMatches) blockers.push({ code: 'RUNTIME_LOADER_MANIFEST_UNVERIFIED', message: 'Loader manifest must declare the exact version, preload-native type and LeviLamina.dll entry' });
   if (files.some(file => file.present && !file.hashMatches)) blockers.push({ code: 'RUNTIME_HASH_UNVERIFIED', message: 'Runtime artifact digests do not match declared provenance' });
   const metadataMatches = blockers.length === 0;
   blockers.push({ code: 'RUNTIME_EXECUTION_UNVERIFIED', message: 'PreLoader, runtime-data, native plugin, handshake and a disposable-world startup have not been verified' });
