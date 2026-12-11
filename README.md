@@ -16,7 +16,7 @@ chmod +x dynamicx
 ./dynamicx --http
 ```
 
-Windows 使用 `dynamicx.exe --http`。打开 **http://127.0.0.1:4173**。项目与缓存默认写入可执行文件旁的 `.dynamicx/`，不依赖启动时的工作目录。
+Windows 使用 `dynamicx.exe --http`。打开 **http://127.0.0.1:4173** 项目与缓存默认写入可执行文件旁的 `.dynamicx/`，不依赖启动时的工作目录。
 
 ### 资源目录、共享回退与 WebUI 引导
 
