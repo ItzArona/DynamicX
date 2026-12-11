@@ -1,4 +1,4 @@
-import { ProjectBadges, compactCount } from "./project-badges";
+import { ProjectBadges } from "./project-badges";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { get, post } from "./api";
 import { Viewport } from "./Viewport";
@@ -7,7 +7,6 @@ import type {
   Block,
   Preview,
   ProjectSummary,
-  Status,
   Vec3,
   LogicRun,
   OnboardingInstallRequest,
@@ -36,7 +35,6 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
     fit: "M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5M8 8h8v8H8z",
     close: "m6 6 12 12M6 18 18 6",
     layers: "m12 3 10 5-10 5L2 8l10-5ZM2 12l10 5 10-5M2 16l10 5 10-5",
-    inspect: "M9 3H3v6m12-6h6v6M3 15v6h6m6 0h6v-6M9 9h6v6H9z",
     folder: "M3 6h7l2 3h9v11H3V6Z",
     warning: "m12 3 10 18H2L12 3Zm0 5v6m0 3v1",
     panel: "M3 4h18v16H3V4Zm11 0v16m3-12h2m-2 4h2",
@@ -44,7 +42,6 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
     region: "M3 3h6v6H3V3Zm12 12h6v6h-6v-6ZM9 6h12v9M6 9v12h9",
     image: "M3 4h18v16H3V4Zm0 12 5-5 5 5 4-4 4 4M16 8h.01",
     check: "m5 12 4 4L19 6",
-    arrow: "m9 5 7 7-7 7",
     refresh:
       "M20 7V2m0 5h-5M4 17v5m0-5h5m-4-7a8 8 0 0 1 14-5M5 19a8 8 0 0 0 14-5",
     plus: "M12 5v14M5 12h14",
@@ -121,8 +118,7 @@ function EmptyList({ children }: { children: React.ReactNode }) {
 }
 
 export default function App() {
-  const [status, setStatus] = useState<Status | null>(null),
-    [projects, setProjects] = useState<ProjectSummary[]>([]),
+  const [projects, setProjects] = useState<ProjectSummary[]>([]),
     [activeId, setActiveId] = useState(""),
     [preview, setPreview] = useState<Preview | null>(null);
   const fileInput = useRef<HTMLInputElement>(null),
@@ -173,48 +169,8 @@ export default function App() {
   const project = preview?.project,
     reference = references.find((r) => r.id === referenceId),
     selectedRange = range || undefined;
-  const chosenProject = projects.find((p) => p.id === activeId),
-    projectVersion =
-      chosenProject?.version ||
-      (project?.id === activeId ? project.version : undefined);
-  const recommendedVersion =
-    status?.recommendedVersion ||
-    status?.versions.find((v) => v.recommended)?.version;
-  const displayVersion = projectVersion || recommendedVersion,
-    versionInfo = status?.versions.find((v) => v.version === displayVersion);
-  const isRecommended =
-    !!displayVersion &&
-    (versionInfo?.recommended === true ||
-      displayVersion === recommendedVersion);
-  const resourceMode: "exact" | "shared" | "java-shared" | "missing" =
-    (versionInfo?.resourceMode as
-      | "exact"
-      | "shared"
-      | "java-shared"
-      | "missing"
-      | undefined) || (versionInfo?.available ? "exact" : "missing");
-  const resourceVersion =
-    versionInfo?.resourceVersion ||
-    (versionInfo?.available ? displayVersion : undefined);
-  const resourceLabel = !status
-    ? "检查资源中"
-    : versionInfo?.available
-    ? `${
-        resourceMode === "java-shared"
-          ? "复用 Java 资源"
-          : resourceMode === "shared"
-          ? "共享官方资源"
-          : "官方资源"
-      } ${resourceVersion || ""}`.trim()
-    : "未找到可用官方资源";
-  const resourceHint =
-    resourceMode === "java-shared"
-      ? "当前基岩版项目复用 Java 官方资源渲染"
-      : resourceMode === "shared"
-      ? "按项目版本适配官方分层资源"
-      : versionInfo?.available
-      ? "已加载官方资源"
-      : "等待可用官方分层资源";
+  const chosenProject = projects.find((p) => p.id === activeId);
+  const isJavaProject = chosenProject?.edition === "java";
   const sideReferenceVisible = compareMode === "side" && !!reference,
     overlayReferenceVisible =
       compareMode === "overlay" && !!reference && !referenceError;
@@ -293,13 +249,9 @@ export default function App() {
         void loadExtras("");
         return;
       }
-      const [p, s] = await Promise.all([
-        get<Preview>("/api/preview/" + id),
-        get<Status>("/api/status?projectId=" + id),
-      ]);
+      const p = await get<Preview>("/api/preview/" + id);
       if (request !== loadVersion.current) return;
       setPreview(p);
-      setStatus(s);
       setSelected((current) =>
         current
           ? p.project.blocks.find(
@@ -338,10 +290,9 @@ export default function App() {
   );
   useEffect(() => {
     let live = true;
-    void Promise.all([get<Status>("/api/status"), refreshList()])
-      .then(([s, list]) => {
+    void refreshList()
+      .then((list) => {
         if (!live) return;
-        setStatus(s);
         const desired =
           new URLSearchParams(location.search).get("project") ||
           localStorage.getItem("dynamicx-project");
@@ -360,12 +311,6 @@ export default function App() {
     const currentStatus = onboardingStatus?.job?.status;
     if (prevJobStatus.current === "running" && currentStatus === "completed") {
       setNotice("Minecraft 资源与环境已就绪，正在刷新预览。");
-      void get<Status>(
-        "/api/status" +
-          (activeRef.current ? "?projectId=" + activeRef.current : "")
-      )
-        .then(setStatus)
-        .catch(() => {});
       if (activeRef.current)
         void loadProject(activeRef.current).catch(() => {});
     }
@@ -482,7 +427,7 @@ export default function App() {
     const request = ++playbackRequest.current;
     setPlayLoading(true);
     try {
-      if (!logicRun && versionInfo?.edition !== "java") {
+      if (!logicRun && !isJavaProject) {
         const hasLogic = project.blocks.some((b) =>
           /redstone|repeater|command_block|lever|button/.test(b.name)
         );
@@ -691,12 +636,6 @@ export default function App() {
       const res = await importBedrockApk({ apkPath });
       if (res.status) setOnboardingStatus(res.status);
       else await refreshOnboarding();
-      void get<Status>(
-        "/api/status" +
-          (activeRef.current ? "?projectId=" + activeRef.current : "")
-      )
-        .then(setStatus)
-        .catch(() => {});
       if (activeRef.current)
         void loadProject(activeRef.current).catch(() => {});
     },
@@ -709,10 +648,6 @@ export default function App() {
         (!onboardingStatus.ready || onboardingStatus.needsOnboarding)
       ? "missing"
       : "ready";
-  const editionLabel =
-    versionInfo?.edition === "java"
-      ? `Java / ${versionInfo.loader === "neoforge" ? "NeoForge" : "Forge"}`
-      : "Bedrock";
   return (
     <div className={"review-app" + (sidebarOpen ? " sidebar-open" : "")}>
       <main className="preview-main">
@@ -736,51 +671,6 @@ export default function App() {
             {chosenProject?.name || project?.name || "等待建筑项目"}
           </strong>
           {chosenProject && <ProjectBadges project={chosenProject} />}
-        </div>
-        <div
-          className="project-version"
-          role="status"
-          aria-label={editionLabel + " 项目版本"}
-          data-testid="project-version"
-          data-version={displayVersion || ""}
-          data-resources={versionInfo?.available ? "ready" : "missing"}
-          data-resource-mode={resourceMode}
-          data-resource-version={resourceVersion || ""}
-        >
-          <div className="version-main">
-            <span className="version-caption">
-              {editionLabel + (projectVersion ? " 项目版本" : " 默认版本")}
-            </span>
-            <strong>{displayVersion || "正在读取"}</strong>
-            {isRecommended && (
-              <span className="version-recommended">最新推荐</span>
-            )}
-            <span
-              className={
-                "version-resources " +
-                (versionInfo?.available ? "available" : "missing")
-              }
-            >
-              <i />
-              {resourceLabel}
-            </span>
-          </div>
-          <p>
-            {projectVersion
-              ? versionInfo?.edition === "java"
-                ? "项目使用指定 Java 版本与加载器"
-                : isRecommended
-                ? "项目使用最新推荐版本"
-                : `保留项目指定版本${
-                    recommendedVersion ? "，最新推荐 " + recommendedVersion : ""
-                  }`
-              : "未明确指定版本时，LLM 默认创建最新版本项目"}
-            {resourceMode === "shared" || resourceMode === "java-shared"
-              ? `。${resourceHint}`
-              : versionInfo?.note && !versionInfo.available
-              ? `。${versionInfo.note}`
-              : ""}
-          </p>
         </div>
         <div className="floating-actions">
           <button
@@ -977,6 +867,7 @@ export default function App() {
             <span className="tool-divider" />
             <button
               className={mode === "block" ? "active" : ""}
+              disabled={!project}
               onClick={() => chooseMode(mode === "block" ? "inspect" : "block")}
               aria-pressed={mode === "block"}
               title="单块标记"
@@ -986,6 +877,7 @@ export default function App() {
             </button>
             <button
               className={mode === "region" ? "active" : ""}
+              disabled={!project}
               onClick={() =>
                 chooseMode(mode === "region" ? "inspect" : "region")
               }
@@ -1025,13 +917,13 @@ export default function App() {
             {connected ? "实时同步" : "重新连接中"}
           </span>
           <span>{renderStats.visible.toLocaleString()} 个表面方块</span>
-          {project && (
+          {project && project.entities.length > 0 && (
             <span>
               {project.entities.length} 个实体
               {project.entities.length > 2000 ? "（仅预览前 2K）" : ""}
             </span>
           )}
-          {project && (
+          {project && (playing || logicRun) && (
             <span title="实体使用示意模型；轨道运动、速度及流体贴图为视觉预览，不模拟碰撞、动力或流体传播">
               动画仅供预览
               {logicRun
@@ -1041,7 +933,6 @@ export default function App() {
                 : ""}
             </span>
           )}
-          <span className="preview-help">点击检查 · 拖动视角 · 滚轮缩放</span>
         </div>
       </main>
       <div className="sidebar-shell" data-open={sidebarOpen}>
@@ -1058,10 +949,7 @@ export default function App() {
           inert={!sidebarOpen}
         >
           <header>
-            <div>
-              <h1>项目工作区</h1>
-              <p>浏览、对照、留下修改意见</p>
-            </div>
+            <h1>项目工作区</h1>
             <button
               className="icon-button"
               onClick={closeSidebar}
@@ -1090,45 +978,14 @@ export default function App() {
                         ? "Java / " +
                           (p.loader === "neoforge" ? "NeoForge" : "Forge")
                         : "Bedrock"
-                    } ${p.version} · ${compactCount(p.blockCount)} 方块`,
+                    } ${p.version}`,
                   })),
                 ]}
               />
-              {chosenProject && <ProjectBadges project={chosenProject} />}
-              <small>
-                {resourceLabel}
-                {versionInfo?.available
-                  ? ` · ${
-                      resourceMode === "java-shared"
-                        ? "Java 共享"
-                        : resourceMode === "shared"
-                        ? "按项目版本适配"
-                        : "资源已就绪"
-                    }`
-                  : ""}
-              </small>
             </div>
             {section(
               "位置标记",
               <>
-                <div className="marker-modes">
-                  <button
-                    className={mode === "block" ? "active" : ""}
-                    onClick={() => chooseMode("block")}
-                    disabled={!project}
-                  >
-                    <Icon name="pin" size={15} />
-                    单个方块
-                  </button>
-                  <button
-                    className={mode === "region" ? "active" : ""}
-                    onClick={() => chooseMode("region")}
-                    disabled={!project}
-                  >
-                    <Icon name="region" size={15} />
-                    区域选区
-                  </button>
-                </div>
                 {mode !== "inspect" && (
                   <div className="marker-form">
                     <label>
@@ -1220,7 +1077,8 @@ export default function App() {
                   </div>
                 ) : (
                   <EmptyList>
-                    在预览中选取方块或范围，为 LLM 留下明确的修改位置。
+                    使用底部工具栏的「单块」或「区域」工具选取位置，为 LLM
+                    留下修改意见。
                   </EmptyList>
                 )}
               </>,
@@ -1287,7 +1145,7 @@ export default function App() {
               globalAssets.length
             )}
             {section(
-              versionInfo?.edition === "java" ? "项目 Mod" : "项目 Addon",
+              isJavaProject ? "项目 Mod" : "项目 Addon",
               addons.filter((a) => a.enabled).length ? (
                 <div className="addon-list">
                   {addons
@@ -1347,7 +1205,11 @@ export default function App() {
                     ))}
                 </div>
               ) : (
-                <EmptyList>此项目尚未启用 Addon。</EmptyList>
+                <EmptyList>
+                  {isJavaProject
+                    ? "此项目尚未启用 Mod。"
+                    : "此项目尚未启用 Addon。"}
+                </EmptyList>
               ),
               addons.filter((a) => a.enabled).length
             )}
@@ -1455,10 +1317,6 @@ export default function App() {
               <p className="aux-error">部分项目资料暂不可用：{auxError}</p>
             )}
           </div>
-          <footer>
-            <span className="status-dot ready" />
-            预览与标注保存在本机
-          </footer>
         </aside>
       </div>
       <Message
