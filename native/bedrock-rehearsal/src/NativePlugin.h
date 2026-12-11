@@ -2,6 +2,7 @@
 
 #include <memory>
 
+#include "IpcServer.h"
 #include "ll/api/mod/NativeMod.h"
 
 namespace dynamicx::rehearsal {
@@ -18,6 +19,7 @@ public:
 private:
     NativePlugin() = default;
     std::weak_ptr<ll::mod::NativeMod> mSelf;
+    IpcServer                         mIpc;
 };
 
 } // namespace dynamicx::rehearsal
