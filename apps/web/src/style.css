@@ -1798,7 +1798,7 @@ button:not(:disabled):active {
     top: 23px;
   }
   .sidebar-open .preview-main > .floating-actions {
-    right: calc(var(--sidebar-width) + 9px);
+    display: none;
   }
   .reference-select > .select-trigger {
     font-size: 11px;
