@@ -2,6 +2,7 @@ node_modules/
 dist/
 target/
 .dynamicx/
+.dynamicx-res/
 MinecraftBE-Resources/
 MinecraftJava-Resources/
 *.log

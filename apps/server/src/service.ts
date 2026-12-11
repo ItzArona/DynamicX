@@ -24,11 +24,13 @@ import { exportJavaWorld } from "./java-world.js";
 import { javaCommandBlock } from "./java-edit.js";
 import { ProjectActivity } from "./activity.js";
 import { compactResponse, projectStats, queryBlocks } from "./project-query.js";
+import { OnboardingManager } from "./onboarding.js";
 
 export class Service extends EventEmitter {
   readonly engine: Engine;
   readonly store: ProjectStore;
   readonly resources: Resources;
+  readonly onboarding: OnboardingManager;
   readonly collaboration: CollaborationData;
   readonly addons: Addons;
   readonly sessionToken = randomUUID() + randomUUID();
@@ -64,6 +66,9 @@ export class Service extends EventEmitter {
     this.engine = new Engine(root);
     this.store = new ProjectStore(data);
     this.resources = new Resources(root, data);
+    this.onboarding = new OnboardingManager(root, this.resources, (event) =>
+      this.emit("change", event)
+    );
     this.collaboration = new CollaborationData(data, this.engine);
     this.addons = new Addons(data);
   }
@@ -170,13 +175,48 @@ export class Service extends EventEmitter {
     }
     const project = await this.store.get(projectId);
     if (name === "project_open") return { result: project, project };
-    if(name==='block_query')return {result:queryBlocks(project,args as any)};
-    if(name==='project_stats')return {result:projectStats(project)};
-    if(name==='block_get'||name==='nbt_get'){const block=project.blocks.find(b=>keyOf(b.pos)===keyOf(args.pos));return {result:name==='block_get'?{block:block||null}:{nbt:block?.nbt||null}};}
-    if(name==='project_batch'){
-      if(args.expectedUpdatedAt&&args.expectedUpdatedAt!==project.updatedAt)throw new Error('Project changed; refresh project_context before editing');
-      let work=0;for(const operation of args.operations){const a=operation.args;work+=a.from?a.from.reduce((n:number,v:number,i:number)=>n*(Math.abs(v-a.to[i])+1),1)*(a.count||1):1;if(work>16000000)throw new Error('Batch exceeds 16000000 requested cell operations; split it into smaller batches');await this.assertNamesAvailable(project,[a.block?.name].filter(Boolean));}
-      return this.edit(project,'project_batch',args);
+    if (name === "block_query")
+      return { result: queryBlocks(project, args as any) };
+    if (name === "project_stats") return { result: projectStats(project) };
+    if (name === "block_get" || name === "nbt_get") {
+      const block = project.blocks.find(
+        (b) => keyOf(b.pos) === keyOf(args.pos)
+      );
+      return {
+        result:
+          name === "block_get"
+            ? { block: block || null }
+            : { nbt: block?.nbt || null },
+      };
+    }
+    if (name === "project_batch") {
+      if (
+        args.expectedUpdatedAt &&
+        args.expectedUpdatedAt !== project.updatedAt
+      )
+        throw new Error(
+          "Project changed; refresh project_context before editing"
+        );
+      let work = 0;
+      for (const operation of args.operations) {
+        const a = operation.args;
+        work += a.from
+          ? a.from.reduce(
+              (n: number, v: number, i: number) =>
+                n * (Math.abs(v - a.to[i]) + 1),
+              1
+            ) * (a.count || 1)
+          : 1;
+        if (work > 16000000)
+          throw new Error(
+            "Batch exceeds 16000000 requested cell operations; split it into smaller batches"
+          );
+        await this.assertNamesAvailable(
+          project,
+          [a.block?.name].filter(Boolean)
+        );
+      }
+      return this.edit(project, "project_batch", args);
     }
     if (name === "project_save") {
       const before = structuredClone(project);
@@ -186,7 +226,8 @@ export class Service extends EventEmitter {
       return { result: { saved: true }, project };
     }
     if (name === "project_delete") {
-      await this.store.remove(projectId);this.activity.forget(projectId);
+      await this.store.remove(projectId);
+      this.activity.forget(projectId);
       this.emit("change", { type: "deleted", projectId });
       return { result: { deleted: true } };
     }
@@ -314,7 +355,7 @@ export class Service extends EventEmitter {
             updatedAt: project.updatedAt,
           },
           versionInfo: this.versionInfo(project),
-          stats:projectStats(project),
+          stats: projectStats(project),
           ...this.collaboration.annotations(project),
           projectAssets: (await this.collaboration.assets("project", projectId))
             .assets,
@@ -642,8 +683,18 @@ export class Service extends EventEmitter {
     name: string,
     states: Record<string, any> = {}
   ) {
-    if (isJava(project.version))
-      {const definition=await this.resources.java.definition(project.version,name,states,project);return Array.isArray(project.metadata.enabledMods)&&project.metadata.enabledMods.length?definition:this.resources.adapt(definition,states);}
+    if (isJava(project.version)) {
+      const definition = await this.resources.java.definition(
+        project.version,
+        name,
+        states,
+        project
+      );
+      return Array.isArray(project.metadata.enabledMods) &&
+        project.metadata.enabledMods.length
+        ? definition
+        : this.resources.adapt(definition, states);
+    }
     const addon = await this.addons.definition(project, name, states);
     if (!addon) return this.resources.definition(project.version, name, states);
     if (addon.available === false && name.startsWith("minecraft:")) {
@@ -743,6 +794,7 @@ export class Service extends EventEmitter {
     };
   }
   close() {
-    clearInterval(this.activityTimer);this.engine.close();
+    clearInterval(this.activityTimer);
+    this.engine.close();
   }
 }
