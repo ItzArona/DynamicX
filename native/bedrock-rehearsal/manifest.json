@@ -1,14 +1,14 @@
 {
   "name": "DynamicXBedrockRehearsal",
   "entry": "DynamicXBedrockRehearsal.dll",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "type": "native",
-  "description": "Lifecycle skeleton only. Not a verified real Minecraft rehearsal backend.",
+  "description": "DynamicX M0 Bedrock rehearsal plugin: opt-in loopback guard, local authenticated IPC, and server-thread block observation PoC (inert by default; stepping not implemented).",
   "dependencies": [],
   "extraInfo": {
     "dynamicxProfile": "bedrock-bds-1.26.60.6-ll-26.60.13",
     "dynamicxLoaderVersion": "26.60.13",
     "dynamicxUpstreamCommit": "b6b6bbf005203eea9eace18ce3e5967970a6795d",
-    "dynamicxCapabilities": "ipc=false;handshake=false;realExecution=false;observation=false;stepping=false"
+    "dynamicxCapabilities": "ipc=opt-in;handshake=opt-in;blockObservation=opt-in;loopbackGuard=opt-in;realExecution=false;stepping=false"
   }
 }

@@ -1,5 +1,7 @@
 #include "NativePlugin.h"
 
+#include "LoopbackGuard.h"
+
 #include "ll/api/Versions.h"
 #include "ll/api/mod/RegisterHelper.h"
 
@@ -23,14 +25,14 @@ bool NativePlugin::load() {
         return false;
     }
     mSelf = self;
-    self->getLogger().warn(
-        "DynamicX rehearsal lifecycle skeleton only: no IPC, world observation, real execution or stepping."
-    );
     self->getLogger().info("Running loader version accepted: LeviLamina {}.", loaderVersion.to_string());
     self->getLogger().info(
-        "Expected candidate: BDS 1.26.60.6; runtime-data 26.60.6-server.20. "
-        "Loader version check is not an artifact, BDS or full ABI verification."
+        "DynamicX rehearsal native plugin loaded (BDS 1.26.60.6 / runtime-data 26.60.6-server.20). "
+        "Loopback guard and local IPC remain inert unless explicitly enabled via env vars; stepping is not implemented."
     );
+    if (!LoopbackGuard::installIfConfigured(self->getLogger())) {
+        return false;
+    }
     return true;
 }
 
@@ -39,7 +41,17 @@ bool NativePlugin::enable() {
     if (!self) {
         return false;
     }
-    self->getLogger().info("Lifecycle skeleton enabled; all rehearsal capabilities remain disabled.");
+    if (!mIpc.startIfConfigured(self->getLogger())) {
+        return false;
+    }
+    if (mIpc.isRunning()) {
+        self->getLogger().info(
+            "DynamicX rehearsal plugin enabled (local IPC active on 127.0.0.1:{}; stepping=false).",
+            mIpc.boundPort()
+        );
+    } else {
+        self->getLogger().info("DynamicX rehearsal plugin enabled in inert mode (IPC env vars not set).");
+    }
     return true;
 }
 
@@ -48,13 +60,17 @@ bool NativePlugin::disable() {
     if (!self) {
         return false;
     }
-    self->getLogger().info("Lifecycle skeleton disabled; no simulation, threads or world state were controlled.");
+    mIpc.stop(&self->getLogger());
+    self->getLogger().info("DynamicX rehearsal plugin disabled.");
     return true;
 }
 
 bool NativePlugin::unload() {
-    if (auto self = mSelf.lock()) {
-        self->getLogger().info("Lifecycle skeleton unloaded.");
+    auto self = mSelf.lock();
+    mIpc.stop(self ? &self->getLogger() : nullptr);
+    LoopbackGuard::uninstall(self ? &self->getLogger() : nullptr);
+    if (self) {
+        self->getLogger().info("DynamicX rehearsal plugin unloaded.");
     }
     mSelf.reset();
     return true;

@@ -390,13 +390,19 @@ test("rehearsal CLI emits a single structured JSON report; strict is failure eve
   await f.assertOriginalUnchanged();
 });
 
-test("rehearsal native source and manifest remain honest lifecycle-only skeletons, not runtime evidence", async () => {
+test("rehearsal native source and manifest declare opt-in M0 loopback guard, local authenticated IPC and block observation while staying inert by default", async () => {
   const root = new URL("../native/bedrock-rehearsal/", import.meta.url);
   const manifest = JSON.parse(
     await readFile(new URL("manifest.json", root), "utf8")
   );
   assert.equal(manifest.type, "native");
-  assert.match(manifest.description, /skeleton.*Not a verified real/i);
+  assert.equal(manifest.version, "0.1.0");
+  assert.match(
+    manifest.description,
+    /opt-in loopback guard.*local authenticated IPC.*block observation/i
+  );
+  assert.match(manifest.description, /inert by default/i);
+  assert.match(manifest.description, /stepping not implemented/i);
   // Preloaded LL is filtered out of the ordinary mod dependency graph.
   assert.deepEqual(manifest.dependencies, []);
   assert.equal(manifest.extraInfo.dynamicxProfile, REHEARSAL_PROFILE.id);
@@ -409,26 +415,56 @@ test("rehearsal native source and manifest remain honest lifecycle-only skeleton
     REHEARSAL_PROFILE.loader.sourceCommit
   );
   for (const capability of [
-    "ipc=false",
-    "handshake=false",
+    "ipc=opt-in",
+    "handshake=opt-in",
+    "blockObservation=opt-in",
+    "loopbackGuard=opt-in",
     "realExecution=false",
-    "observation=false",
     "stepping=false",
   ])
     assert(manifest.extraInfo.dynamicxCapabilities.includes(capability));
   const source = await readFile(new URL("src/NativePlugin.cpp", root), "utf8");
   for (const method of ["load", "enable", "disable", "unload"])
     assert(source.includes("NativePlugin::" + method + "()"));
-  assert.match(source, /no IPC, world observation, real execution or stepping/);
+  assert.match(
+    source,
+    /inert unless explicitly enabled via env vars; stepping is not implemented/
+  );
   assert.match(source, /ll::getLoaderVersion\(\)/);
   assert.match(source, /loaderVersion\.major != 26/);
   assert.match(source, /loaderVersion\.minor != 60/);
   assert.match(source, /loaderVersion\.patch != 13/);
   assert.match(source, /loaderVersion\.preRelease\.has_value\(\)/);
+  assert.match(source, /LoopbackGuard::installIfConfigured/);
+  assert.match(source, /LoopbackGuard::uninstall/);
+  assert.match(source, /mIpc\.startIfConfigured/);
+  assert.match(source, /mIpc\.stop/);
   assert.match(source, /LL_REGISTER_MOD/);
+
+  const loopbackGuard = await readFile(
+    new URL("src/LoopbackGuard.cpp", root),
+    "utf8"
+  );
+  assert.match(loopbackGuard, /DYNAMICX_REHEARSAL_LOOPBACK_ONLY/);
+  assert.match(loopbackGuard, /ll::memory::hook\(/);
+  assert.match(loopbackGuard, /ll::memory::unhook\(/);
+  assert.match(loopbackGuard, /INADDR_LOOPBACK/);
+  assert.match(loopbackGuard, /in6addr_loopback/);
+  assert.match(loopbackGuard, /WSAEACCES/);
+
+  const ipcServer = await readFile(new URL("src/IpcServer.cpp", root), "utf8");
+  assert.match(ipcServer, /DYNAMICX_REHEARSAL_IPC_PORT/);
+  assert.match(ipcServer, /DYNAMICX_REHEARSAL_IPC_TOKEN/);
+  assert.match(ipcServer, /constantTimeEquals/);
+  assert.match(ipcServer, /INADDR_LOOPBACK/);
+  assert.match(ipcServer, /ll::thread::ServerThreadExecutor::getDefault\(\)/);
+  assert.match(ipcServer, /CHUNK_UNLOADED/);
+  assert.match(ipcServer, /"stepping",\s*false/);
+
   const xmake = await readFile(new URL("xmake.lua", root), "utf8");
   assert.match(xmake, /set_allowedplats\("windows"\)/);
   assert.match(xmake, /set_allowedarchs\("x64"\)/);
+  assert.match(xmake, /add_syslinks\("ws2_32"\)/);
   assert.match(xmake, /ll\/api\/Versions\.h/);
   assert.match(xmake, /No download or install is performed/);
   // This is a source consistency assertion, deliberately not a C++ compile or load claim.
@@ -441,7 +477,9 @@ test("rehearsal native mod compiles LL's real unified allocator in exactly one t
     import.meta.url
   );
   const sources = await Promise.all(
-    (await readdir(sourceRoot))
+    (
+      await readdir(sourceRoot)
+    )
       .filter((name) => name.endsWith(".cpp"))
       .map(async (name) => ({
         name,
