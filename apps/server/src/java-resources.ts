@@ -23,6 +23,7 @@ import {
   targetInfo,
   type Block,
   type BlockDefinition,
+  type JavaModInfo,
   type Project,
   type State,
 } from "./types.js";
@@ -33,6 +34,7 @@ interface Pack {
   version: string;
   kind: "vanilla" | "mod";
   name: string;
+  modVersion?: string;
   source: string;
   importedAt: string;
   loader: string;
@@ -345,6 +347,7 @@ export class JavaResources {
     try {
       await snapshot(source, folder);
       let name = basename(source),
+        modVersion: string | undefined,
         modIds: string[] = [],
         dependencies: unknown = {};
       const target = targetInfo(version);
@@ -390,6 +393,14 @@ export class JavaResources {
         )
           throw new Error("Invalid mod ID");
         name = meta.mods.map((m: any) => m.displayName || m.modId).join(", ");
+        const rawModVersion = meta.mods[0]?.version;
+        if (
+          typeof rawModVersion === "string" &&
+          rawModVersion.trim() &&
+          !rawModVersion.includes("${")
+        ) {
+          modVersion = rawModVersion.trim();
+        }
         dependencies = meta.dependencies || {};
         for (const modId of modIds) {
           const deps = meta.dependencies?.[modId];
@@ -416,6 +427,7 @@ export class JavaResources {
         version,
         kind,
         name,
+        ...(modVersion ? { modVersion } : {}),
         source,
         importedAt: new Date().toISOString(),
         loader: target.loader,
@@ -575,22 +587,313 @@ export class JavaResources {
     }
     return result;
   }
-  async list(project: Project) {
+  serverModsDir(version: string) {
+    const resRoot = process.env.DYNAMICX_RES_ROOT
+      ? resolve(this.root, process.env.DYNAMICX_RES_ROOT)
+      : join(this.root, ".dynamicx-res");
+    const target = targetInfo(version);
+    return join(
+      resRoot,
+      "servers",
+      "java",
+      `${target.loader}-${version}`,
+      "mods"
+    );
+  }
+  private async inspectServerModJar(
+    jarPath: string,
+    projectVersion: string,
+    expectedLoader: "neoforge" | "forge"
+  ): Promise<JavaModInfo> {
+    const fileName = basename(jarPath);
+    const fallbackName = fileName.replace(/\.jar$/i, "");
+    let tomlEntryName: string | null = null;
+    let tomlText: string | null = null;
+    try {
+      await new Promise<void>((ok, bad) => {
+        yauzl.open(
+          jarPath,
+          { lazyEntries: true, strictFileNames: true },
+          (error, zip) => {
+            if (error || !zip) {
+              bad(error || new Error("Cannot open JAR"));
+              return;
+            }
+            let settled = false;
+            const finish = (err?: unknown) => {
+              if (settled) return;
+              settled = true;
+              try {
+                zip.close();
+              } catch {}
+              if (err) bad(err);
+              else ok();
+            };
+            zip.on("error", finish);
+            zip.on("end", () => finish());
+            zip.on("entry", (entry) => {
+              if (
+                entry.fileName === "META-INF/neoforge.mods.toml" ||
+                entry.fileName === "META-INF/mods.toml"
+              ) {
+                if (entry.uncompressedSize > 512 * 1024) {
+                  finish(new Error("mods.toml exceeds 512 KiB"));
+                  return;
+                }
+                tomlEntryName = entry.fileName;
+                zip.openReadStream(entry, (openErr, stream) => {
+                  if (openErr || !stream) {
+                    finish(openErr || new Error("Cannot read mods.toml"));
+                    return;
+                  }
+                  const chunks: Buffer[] = [];
+                  let size = 0;
+                  stream.on("data", (chunk: Buffer) => {
+                    size += chunk.length;
+                    if (size <= 512 * 1024) chunks.push(chunk);
+                  });
+                  stream.on("error", finish);
+                  stream.on("end", () => {
+                    tomlText = Buffer.concat(chunks).toString("utf8");
+                    finish();
+                  });
+                });
+                return;
+              }
+              zip.readEntry();
+            });
+            zip.readEntry();
+          }
+        );
+      });
+    } catch (error) {
+      return {
+        id: `server-mod:${fileName}`,
+        name: fallbackName,
+        version: projectVersion,
+        loader: expectedLoader,
+        modIds: [],
+        fileName,
+        source: jarPath,
+        origin: "server-dir",
+        blockCount: 0,
+        enabled: true,
+        compatible: false,
+        active: false,
+        reason: `Failed to inspect mod JAR: ${(error as Error).message}`,
+        compatibilityWarning: `Failed to inspect mod JAR: ${
+          (error as Error).message
+        }`,
+        description: "Detected in Java server mods/ directory",
+        warnings: ["Could not read mod metadata from JAR."],
+      };
+    }
+
+    if (!tomlText || !tomlEntryName) {
+      return {
+        id: `server-mod:${fileName}`,
+        name: fallbackName,
+        version: projectVersion,
+        loader: expectedLoader,
+        modIds: [],
+        fileName,
+        source: jarPath,
+        origin: "server-dir",
+        blockCount: 0,
+        enabled: true,
+        compatible: false,
+        active: false,
+        reason: "Missing META-INF/neoforge.mods.toml or META-INF/mods.toml",
+        compatibilityWarning:
+          "Missing META-INF/neoforge.mods.toml or META-INF/mods.toml",
+        description: "Detected in Java server mods/ directory",
+        warnings: ["Not a recognized NeoForge/Forge mod JAR."],
+      };
+    }
+
+    const detectedLoader: "neoforge" | "forge" =
+      tomlEntryName === "META-INF/neoforge.mods.toml" ? "neoforge" : "forge";
+    let name = fallbackName;
+    let modVersion: string | undefined;
+    let modIds: string[] = [];
+    let compatible = true;
+    let reason: string | undefined;
+    try {
+      const meta = parseToml(tomlText) as any;
+      if (Array.isArray(meta.mods) && meta.mods.length) {
+        modIds = meta.mods
+          .map((m: any) => m?.modId)
+          .filter(
+            (m: unknown): m is string => typeof m === "string" && m.length > 0
+          );
+        name =
+          meta.mods
+            .map((m: any) => m?.displayName || m?.modId)
+            .filter(Boolean)
+            .join(", ") || fallbackName;
+        const rawVer = meta.mods[0]?.version;
+        if (
+          typeof rawVer === "string" &&
+          rawVer.trim() &&
+          !rawVer.includes("${")
+        ) {
+          modVersion = rawVer.trim();
+        }
+      }
+      if (detectedLoader !== expectedLoader) {
+        compatible = false;
+        reason = `Mod targets ${detectedLoader}, project requires ${expectedLoader}`;
+      } else {
+        for (const modId of modIds) {
+          const deps = meta.dependencies?.[modId];
+          if (!Array.isArray(deps)) continue;
+          const mc = deps.find((d: any) => d?.modId === "minecraft");
+          if (mc?.versionRange) {
+            try {
+              if (
+                !matchesVersionRange(projectVersion, String(mc.versionRange))
+              ) {
+                compatible = false;
+                reason = `Mod ${modId} targets Minecraft ${mc.versionRange}, not ${projectVersion}`;
+                break;
+              }
+            } catch (err) {
+              compatible = false;
+              reason = (err as Error).message;
+              break;
+            }
+          }
+          for (const dep of deps) {
+            if (["forge", "neoforge"].includes(dep?.modId)) {
+              if (dep.modId !== expectedLoader) {
+                compatible = false;
+                reason = `Mod ${modId} requires ${dep.modId}, project uses ${expectedLoader}`;
+                break;
+              }
+              if (dep.versionRange) {
+                try {
+                  if (
+                    !overlapsLoaderLine(
+                      expectedLoader,
+                      String(dep.versionRange)
+                    )
+                  ) {
+                    compatible = false;
+                    reason = `Mod ${modId} requires ${expectedLoader} ${dep.versionRange}`;
+                    break;
+                  }
+                } catch (err) {
+                  compatible = false;
+                  reason = (err as Error).message;
+                  break;
+                }
+              }
+            }
+          }
+          if (!compatible) break;
+        }
+      }
+    } catch (error) {
+      compatible = false;
+      reason = `Invalid mod TOML metadata: ${(error as Error).message}`;
+    }
+
     return {
-      version: project.version,
-      addons: [...this.registry.values()]
-        .filter((p) => p.kind === "mod")
-        .map((p) => ({
-          ...p,
-          packs: [],
+      id: `server-mod:${fileName}`,
+      name,
+      version: projectVersion,
+      ...(modVersion ? { modVersion } : {}),
+      loader: detectedLoader,
+      modIds,
+      fileName,
+      source: jarPath,
+      origin: "server-dir",
+      blockCount: 0,
+      enabled: true,
+      compatible,
+      active: compatible,
+      ...(reason ? { reason, compatibilityWarning: reason } : {}),
+      description:
+        "Detected in Java server mods/ directory (import to preview custom blocks)",
+      warnings: [
+        "Detected in Java server mods/ directory. Import via addon_manage to preview custom blocks.",
+      ],
+    };
+  }
+  async list(project: Project) {
+    const target = targetInfo(project.version);
+    const loader = target.loader as "neoforge" | "forge";
+    const enabledIds = this.enabled(project);
+    const imported: JavaModInfo[] = [...this.registry.values()]
+      .filter((p) => p.kind === "mod")
+      .map((p) => {
+        const isEnabled = enabledIds.includes(p.id);
+        const compatible = p.version === project.version;
+        return {
+          id: p.id,
+          name: p.name,
+          version: p.version,
+          ...(p.modVersion ? { modVersion: p.modVersion } : {}),
+          loader: p.loader,
+          modIds: [...p.modIds],
+          fileName: basename(p.source),
+          source: p.source,
+          origin: "imported" as const,
+          importedAt: p.importedAt,
+          blockCount: p.blockCount,
+          enabled: isEnabled,
+          compatible,
+          active: compatible && isEnabled,
+          ...(compatible
+            ? {}
+            : {
+                reason: `Mod targets ${p.loader} ${p.version}, project is ${project.version}`,
+                compatibilityWarning: `Mod targets ${p.loader} ${p.version}, project is ${project.version}`,
+              }),
           description: "Java mod assets (not executed)",
           warnings: ["Install matching mod JARs and dependencies separately."],
-          enabled: this.enabled(project).includes(p.id),
-          compatible: p.version === project.version,
-          active:
-            p.version === project.version &&
-            this.enabled(project).includes(p.id),
-        })),
+        };
+      });
+
+    const modsDir = this.serverModsDir(project.version);
+    const discovered: JavaModInfo[] = [];
+    if (existsSync(modsDir)) {
+      const importedSources = new Set(
+        imported
+          .filter((m) => m.version === project.version)
+          .map((m) => m.source.toLowerCase())
+      );
+      const importedNames = new Set(
+        imported
+          .filter((m) => m.version === project.version)
+          .map((m) => m.fileName.toLowerCase())
+      );
+      const entries = (await readdir(modsDir, { withFileTypes: true }))
+        .filter((e) => e.isFile() && /\.jar$/i.test(e.name))
+        .map((e) => e.name)
+        .sort((a, b) => a.localeCompare(b));
+      for (const fileName of entries) {
+        const fullPath = join(modsDir, fileName);
+        const canonicalPath = await realpath(fullPath).catch(() => fullPath);
+        if (
+          importedSources.has(canonicalPath.toLowerCase()) ||
+          importedSources.has(fullPath.toLowerCase()) ||
+          importedNames.has(fileName.toLowerCase())
+        ) {
+          continue;
+        }
+        discovered.push(
+          await this.inspectServerModJar(fullPath, project.version, loader)
+        );
+      }
+    }
+
+    return {
+      edition: "java" as const,
+      version: project.version,
+      loader,
+      modsDir,
+      mods: [...imported, ...discovered],
     };
   }
   async setEnabled(project: Project, id: string, value: boolean) {

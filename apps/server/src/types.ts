@@ -20,11 +20,33 @@ export interface Project {
   id: string;
   name: string;
   version: string;
+  edition?: "java" | "bedrock";
+  loader?: "neoforge" | "forge" | "vanilla";
   createdAt: string;
   updatedAt: string;
   blocks: Block[];
   entities: Entity[];
   metadata: Record<string, unknown>;
+}
+export interface JavaModInfo {
+  id: string;
+  name: string;
+  version: string;
+  modVersion?: string;
+  loader: "neoforge" | "forge" | string;
+  modIds: string[];
+  fileName: string;
+  source: string;
+  origin: "imported" | "server-dir";
+  importedAt?: string;
+  blockCount: number;
+  enabled: boolean;
+  compatible: boolean;
+  active: boolean;
+  reason?: string;
+  compatibilityWarning?: string;
+  description: string;
+  warnings: string[];
 }
 export interface TextureAnimation {
   ticksPerFrame: number;
@@ -69,7 +91,7 @@ export function targetInfo(version: string) {
   if (version === "1.21.1")
     return {
       edition: "java" as const,
-      loader: "neoforge",
+      loader: "neoforge" as const,
       loaderLine: "21.1",
       dataVersion: 3955,
       javaVersion: 21,
@@ -77,14 +99,14 @@ export function targetInfo(version: string) {
   if (version === "1.20.1")
     return {
       edition: "java" as const,
-      loader: "forge",
+      loader: "forge" as const,
       loaderLine: "47",
       dataVersion: 3465,
       javaVersion: 17,
     };
   return {
     edition: "bedrock" as const,
-    loader: "vanilla",
+    loader: "vanilla" as const,
     loaderLine: null,
     dataVersion: null,
     javaVersion: null,

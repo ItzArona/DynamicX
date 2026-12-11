@@ -273,9 +273,9 @@ export class Service extends EventEmitter {
       let result;
       if (args.action === "import") {
         if (!args.path) throw new Error("Mod import requires path");
-        const addon = await mods.import(project.version, args.path, "mod");
-        await mods.setEnabled(project, addon.id, true);
-        result = { addon };
+        const mod = await mods.import(project.version, args.path, "mod");
+        await mods.setEnabled(project, mod.id, true);
+        result = { addon: mod, mod };
       } else {
         if (!args.id) throw new Error("Mod action requires id");
         result = await mods.setEnabled(
@@ -473,8 +473,8 @@ export class Service extends EventEmitter {
             structure ? bytes : null,
             args.includeEntities,
             spawn,
-            (await this.resources.java.list(project)).addons.filter(
-              (p) => p.active
+            (await this.resources.java.list(project)).mods.filter(
+              (p) => p.origin === "imported" && p.active
             )
           );
           bytes = world.bytes;
@@ -587,6 +587,26 @@ export class Service extends EventEmitter {
     return isJava(project.version)
       ? this.resources.java.list(project)
       : this.addons.list(project);
+  }
+  async mods(project: Project) {
+    if (isJava(project.version)) return this.resources.java.list(project);
+    return {
+      edition: "bedrock" as const,
+      version: project.version,
+      loader: "vanilla" as const,
+      mods: [],
+    };
+  }
+  async addonsForProject(project: Project) {
+    if (!isJava(project.version)) return this.addons.list(project);
+    const listed = await this.resources.java.list(project);
+    return {
+      edition: "java" as const,
+      version: project.version,
+      loader: listed.loader,
+      addons: [],
+      mods: listed.mods,
+    };
   }
   private async availability(project: Project, name: string) {
     if (isJava(project.version))
@@ -732,7 +752,16 @@ export class Service extends EventEmitter {
       }
       if (definitions[key].warning) missing.add(block.name);
     }
-    return { project, definitions, missing: [...missing] };
+    const info = targetInfo(project.version);
+    return {
+      project: {
+        ...project,
+        edition: info.edition,
+        ...(info.edition === "java" ? { loader: info.loader } : {}),
+      },
+      definitions,
+      missing: [...missing],
+    };
   }
   async searchResources(
     version: string,

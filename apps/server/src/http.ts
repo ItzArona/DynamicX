@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join, resolve, sep, extname } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 import type { Service } from "./service.js";
-import { LATEST_VERSION } from "./types.js";
+import { LATEST_VERSION, targetInfo } from "./types.js";
 import { embedded, embeddedAsset } from "./runtime.js";
 import { OnboardingConflictError } from "./onboarding.js";
 
@@ -223,11 +223,21 @@ export function createHttp(service: Service) {
         );
         return;
       }
+      if (path.startsWith("/api/mods/")) {
+        json(
+          res,
+          200,
+          await service.mods(
+            await service.store.get(path.slice("/api/mods/".length))
+          )
+        );
+        return;
+      }
       if (path.startsWith("/api/addons/")) {
         json(
           res,
           200,
-          await service.extensions(
+          await service.addonsForProject(
             await service.store.get(path.slice("/api/addons/".length))
           )
         );
@@ -262,11 +272,15 @@ export function createHttp(service: Service) {
         return;
       }
       if (path.startsWith("/api/projects/")) {
-        json(
-          res,
-          200,
-          await service.store.get(path.slice("/api/projects/".length))
+        const project = await service.store.get(
+          path.slice("/api/projects/".length)
         );
+        const info = targetInfo(project.version);
+        json(res, 200, {
+          ...project,
+          edition: info.edition,
+          ...(info.edition === "java" ? { loader: info.loader } : {}),
+        });
         return;
       }
       if (path === "/api/resources/blocks") {
@@ -374,7 +388,7 @@ export function createHttp(service: Service) {
         });
         return;
       }
-      if (path.startsWith("/api/")) {
+      if (path === "/api" || path.startsWith("/api/")) {
         json(res, 404, { error: "接口不存在" });
         return;
       }
@@ -384,6 +398,12 @@ export function createHttp(service: Service) {
         ".css": "text/css; charset=utf-8",
         ".svg": "image/svg+xml",
         ".png": "image/png",
+        ".ico": "image/x-icon",
+        ".json": "application/json; charset=utf-8",
+        ".webp": "image/webp",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".txt": "text/plain; charset=utf-8",
         ".woff2": "font/woff2",
       };
       if (embedded) {
