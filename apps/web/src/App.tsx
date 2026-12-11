@@ -4,7 +4,9 @@ import { get, post } from "./api";
 import { Viewport } from "./Viewport";
 import type { ViewportHandle } from "./Viewport";
 import type {
+  Addon,
   Block,
+  JavaMod,
   Preview,
   ProjectSummary,
   Vec3,
@@ -12,7 +14,12 @@ import type {
   OnboardingInstallRequest,
   OnboardingStatus,
 } from "./types";
-import { shortName } from "./types";
+import {
+  formatEditionLabel,
+  formatLoaderName,
+  resolveProjectEdition,
+  shortName,
+} from "./types";
 import { hasBlockStates, hasMeaningfulNbt } from "./inspector";
 import { Select } from "./components/Select";
 import { Collapsible } from "./components/Collapsible";
@@ -82,23 +89,25 @@ interface Asset {
   size?: number | Vec3;
   createdAt?: string;
 }
-interface Addon {
-  id: string;
-  name: string;
-  path?: string;
-  enabled: boolean;
-  active?: boolean;
-  compatible?: boolean;
-  compatibilityWarning?: string;
-  blockCount?: number;
-  description?: string;
-  warnings?: string[];
-}
 interface ReferenceImage {
   id: string;
   name: string;
   url: string;
 }
+const basenameOf = (value?: string) => {
+  if (!value) return "";
+  const parts = value.replace(/\\/g, "/").split("/");
+  return parts[parts.length - 1] || value;
+};
+const unwrapMods = (value: unknown): JavaMod[] => {
+  if (Array.isArray(value)) return value as JavaMod[];
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (Array.isArray(record.mods)) return record.mods as JavaMod[];
+    if (Array.isArray(record.addons)) return record.addons as JavaMod[];
+  }
+  return [];
+};
 const parsePos = (text: string): Vec3 => {
   const values = text
     .trim()
@@ -149,8 +158,10 @@ export default function App() {
   const [projectAssets, setProjectAssets] = useState<Asset[]>([]),
     [globalAssets, setGlobalAssets] = useState<Asset[]>([]),
     [addons, setAddons] = useState<Addon[]>([]),
+    [mods, setMods] = useState<JavaMod[]>([]),
     [references, setReferences] = useState<ReferenceImage[]>([]),
     [auxError, setAuxError] = useState("");
+  const projectsRef = useRef<ProjectSummary[]>([]);
   const [referenceId, setReferenceId] = useState(""),
     [compareMode, setCompareMode] = useState<"off" | "overlay" | "side">("off"),
     [opacity, setOpacity] = useState(45),
@@ -170,7 +181,8 @@ export default function App() {
     reference = references.find((r) => r.id === referenceId),
     selectedRange = range || undefined;
   const chosenProject = projects.find((p) => p.id === activeId);
-  const isJavaProject = chosenProject?.edition === "java";
+  const isJavaProject =
+    resolveProjectEdition(chosenProject || project) === "java";
   const sideReferenceVisible = compareMode === "side" && !!reference,
     overlayReferenceVisible =
       compareMode === "overlay" && !!reference && !referenceError;
@@ -193,49 +205,61 @@ export default function App() {
   }, [project]);
   const refreshList = useCallback(async () => {
     const list = await get<ProjectSummary[]>("/api/projects");
+    projectsRef.current = list;
     setProjects(list);
     return list;
   }, []);
-  const loadExtras = useCallback(async (id: string) => {
-    if (!id) {
-      setMarkers([]);
-      setProjectAssets([]);
-      setGlobalAssets([]);
-      setAddons([]);
-      setReferences([]);
-      return;
-    }
-    const requests = await Promise.allSettled([
-      get<{ markers: Annotation[] }>("/api/annotations/" + id),
-      get<{ assets: Asset[] }>("/api/assets?scope=project&projectId=" + id),
-      get<{ assets: Asset[] }>("/api/assets?scope=global"),
-      get<{ addons: Addon[] }>("/api/addons/" + id),
-      get<{ references: ReferenceImage[] }>("/api/references/" + id),
-    ]);
-    if (activeRef.current !== id) return;
-    const errors: string[] = [];
-    const setters = [
-      (value: unknown) =>
-        setMarkers(unwrap<Annotation[]>(value as never, "markers") || []),
-      (value: unknown) =>
-        setProjectAssets(unwrap<Asset[]>(value as never, "assets") || []),
-      (value: unknown) =>
-        setGlobalAssets(unwrap<Asset[]>(value as never, "assets") || []),
-      (value: unknown) =>
-        setAddons(unwrap<Addon[]>(value as never, "addons") || []),
-      (value: unknown) =>
-        setReferences(
-          unwrap<ReferenceImage[]>(value as never, "references") || []
-        ),
-    ];
-    requests.forEach((result, i) => {
-      if (result.status === "fulfilled") setters[i](result.value);
-      else errors.push(result.reason?.message || "附加数据暂不可用");
-    });
-    setAuxError([...new Set(errors)].join("；"));
-  }, []);
+  const loadExtras = useCallback(
+    async (id: string, edition?: "java" | "bedrock") => {
+      if (!id) {
+        setMarkers([]);
+        setProjectAssets([]);
+        setGlobalAssets([]);
+        setAddons([]);
+        setMods([]);
+        setReferences([]);
+        return;
+      }
+      const isJava = edition === "java";
+      if (isJava) setAddons([]);
+      else setMods([]);
+      const requests = await Promise.allSettled([
+        get<{ markers: Annotation[] }>("/api/annotations/" + id),
+        get<{ assets: Asset[] }>("/api/assets?scope=project&projectId=" + id),
+        get<{ assets: Asset[] }>("/api/assets?scope=global"),
+        isJava
+          ? get<{ mods?: JavaMod[]; addons?: JavaMod[] }>("/api/mods/" + id)
+          : get<{ addons: Addon[] }>("/api/addons/" + id),
+        get<{ references: ReferenceImage[] }>("/api/references/" + id),
+      ]);
+      if (activeRef.current !== id) return;
+      const errors: string[] = [];
+      const setters = [
+        (value: unknown) =>
+          setMarkers(unwrap<Annotation[]>(value as never, "markers") || []),
+        (value: unknown) =>
+          setProjectAssets(unwrap<Asset[]>(value as never, "assets") || []),
+        (value: unknown) =>
+          setGlobalAssets(unwrap<Asset[]>(value as never, "assets") || []),
+        (value: unknown) => {
+          if (isJava) setMods(unwrapMods(value));
+          else setAddons(unwrap<Addon[]>(value as never, "addons") || []);
+        },
+        (value: unknown) =>
+          setReferences(
+            unwrap<ReferenceImage[]>(value as never, "references") || []
+          ),
+      ];
+      requests.forEach((result, i) => {
+        if (result.status === "fulfilled") setters[i](result.value);
+        else errors.push(result.reason?.message || "附加数据暂不可用");
+      });
+      setAuxError([...new Set(errors)].join("；"));
+    },
+    []
+  );
   const loadProject = useCallback(
-    async (id: string) => {
+    async (id: string, knownEdition?: "java" | "bedrock") => {
       const request = ++loadVersion.current;
       activeRef.current = id;
       setActiveId(id);
@@ -243,6 +267,7 @@ export default function App() {
         setPreview(null);
         setSelected(null);
         const url = new URL(location.href);
+        url.pathname = "/";
         url.searchParams.delete("project");
         history.replaceState(null, "", url);
         localStorage.removeItem("dynamicx-project");
@@ -261,9 +286,18 @@ export default function App() {
       );
       localStorage.setItem("dynamicx-project", id);
       const url = new URL(location.href);
+      url.pathname = "/";
       url.searchParams.set("project", id);
       history.replaceState(null, "", url);
-      void loadExtras(id);
+      const listed = projectsRef.current.find((item) => item.id === id);
+      const edition = resolveProjectEdition(
+        p.project.edition
+          ? p.project
+          : knownEdition
+          ? { edition: knownEdition, version: p.project.version }
+          : listed || p.project
+      );
+      void loadExtras(id, edition);
     },
     [loadExtras]
   );
@@ -290,6 +324,11 @@ export default function App() {
   );
   useEffect(() => {
     let live = true;
+    if (location.pathname !== "/") {
+      const url = new URL(location.href);
+      url.pathname = "/";
+      history.replaceState(null, "", url);
+    }
     void refreshList()
       .then((list) => {
         if (!live) return;
@@ -297,7 +336,7 @@ export default function App() {
           new URLSearchParams(location.search).get("project") ||
           localStorage.getItem("dynamicx-project");
         const initial = list.find((p) => p.id === desired) || list[0];
-        if (initial) return loadProject(initial.id);
+        if (initial) return loadProject(initial.id, initial.edition);
       })
       .catch((e) => {
         if (live) setError(e.message);
@@ -371,10 +410,9 @@ export default function App() {
       timer = setTimeout(() => {
         void refreshList()
           .then((list) => {
-            const id = list.some((p) => p.id === activeRef.current)
-              ? activeRef.current
-              : list[0]?.id || "";
-            return loadProject(id);
+            const target =
+              list.find((p) => p.id === activeRef.current) || list[0];
+            return loadProject(target?.id || "", target?.edition);
           })
           .catch((e) => setError(e.message));
       }, 180);
@@ -511,7 +549,7 @@ export default function App() {
       ...(to ? { to } : {}),
       text: markerText.trim(),
     });
-    await loadExtras(activeId);
+    await loadExtras(activeId, isJavaProject ? "java" : "bedrock");
     setMarkerText("");
     setNotice("标记已保存，LLM 可通过项目上下文读取。");
   };
@@ -521,7 +559,7 @@ export default function App() {
       action: "remove",
       id,
     });
-    await loadExtras(activeId);
+    await loadExtras(activeId, isJavaProject ? "java" : "bedrock");
   };
   const inspectMarker = (marker: Annotation) => {
     setLayer(null);
@@ -555,7 +593,7 @@ export default function App() {
       base64,
       mime: file.type,
     });
-    await loadExtras(activeId);
+    await loadExtras(activeId, isJavaProject ? "java" : "bedrock");
     setNotice("参考图已添加。");
   };
   const chooseReference = (id: string) => {
@@ -836,10 +874,22 @@ export default function App() {
             <button
               className={"playback-button" + (playing ? " active" : "")}
               data-testid="preview-playback"
-              aria-label={playing ? "暂停预览与逻辑回放" : "播放预览与逻辑回放"}
+              aria-label={
+                playing
+                  ? isJavaProject
+                    ? "暂停预览动画"
+                    : "暂停预览与逻辑回放"
+                  : isJavaProject
+                  ? "播放预览动画"
+                  : "播放预览与逻辑回放"
+              }
               title={
                 playing
-                  ? "暂停预览与逻辑回放"
+                  ? isJavaProject
+                    ? "暂停预览动画"
+                    : "暂停预览与逻辑回放"
+                  : isJavaProject
+                  ? "播放材质与实体动画预览（不修改项目）"
                   : "播放动画及 Bedrock 逻辑子集（不修改项目）"
               }
               aria-pressed={playing}
@@ -973,12 +1023,7 @@ export default function App() {
                     value: p.id,
                     label: p.name,
                     badges: <ProjectBadges project={p} />,
-                    description: `${
-                      p.edition === "java"
-                        ? "Java / " +
-                          (p.loader === "neoforge" ? "NeoForge" : "Forge")
-                        : "Bedrock"
-                    } ${p.version}`,
+                    description: `${formatEditionLabel(p)} · ${p.version}`,
                   })),
                 ]}
               />
@@ -1144,75 +1189,158 @@ export default function App() {
               assetList(globalAssets, "global"),
               globalAssets.length
             )}
-            {section(
-              isJavaProject ? "项目 Mod" : "项目 Addon",
-              addons.filter((a) => a.enabled).length ? (
-                <div className="addon-list">
-                  {addons
-                    .filter((a) => a.enabled)
-                    .map((addon) => (
-                      <article key={addon.id}>
-                        <span
-                          className={
-                            "addon-dot" +
-                            (addon.active === false ||
-                            addon.compatible === false
-                              ? " inactive"
-                              : "")
-                          }
-                        />
-                        <div>
-                          <strong>{addon.name}</strong>
-                          <span
-                            className={
-                              "addon-state" +
-                              (addon.active === false ||
-                              addon.compatible === false
-                                ? " inactive"
-                                : "")
-                            }
-                          >
-                            {addon.compatible === false
-                              ? "版本不兼容 · 已停用"
-                              : addon.active === false
-                              ? "已停用"
-                              : "已启用"}
-                          </span>
-                          <small>
-                            {addon.blockCount === undefined
-                              ? "扩展资源"
-                              : `${addon.blockCount} 个方块定义`}
-                          </small>
-                          {addon.compatibilityWarning && (
-                            <p className="addon-compatibility">
-                              {addon.compatibilityWarning}
-                            </p>
-                          )}
-                          {addon.description && (
-                            <p className="addon-description">
-                              {addon.description}
-                            </p>
-                          )}
-                          {addon.warnings?.length ? (
-                            <ul className="addon-warnings">
-                              {addon.warnings.map((warning, i) => (
-                                <li key={i}>{warning}</li>
-                              ))}
-                            </ul>
-                          ) : null}
-                        </div>
-                      </article>
-                    ))}
-                </div>
-              ) : (
-                <EmptyList>
-                  {isJavaProject
-                    ? "此项目尚未启用 Mod。"
-                    : "此项目尚未启用 Addon。"}
-                </EmptyList>
-              ),
-              addons.filter((a) => a.enabled).length
-            )}
+            {isJavaProject
+              ? section(
+                  "项目 Mod",
+                  mods.filter((m) => m.enabled).length ? (
+                    <div className="addon-list mod-list">
+                      {mods
+                        .filter((m) => m.enabled)
+                        .map((mod) => {
+                          const inactive =
+                            mod.active === false || mod.compatible === false;
+                          const loaderLabel = formatLoaderName(mod.loader);
+                          const versionLabel = mod.modVersion || mod.version;
+                          const sourceFile = basenameOf(
+                            mod.fileName || mod.source || mod.path
+                          );
+                          const modIdText = mod.modIds?.length
+                            ? mod.modIds.join(", ")
+                            : "";
+                          const metaParts = [
+                            [loaderLabel, versionLabel]
+                              .filter(Boolean)
+                              .join(" "),
+                            sourceFile,
+                            mod.blockCount === undefined
+                              ? "Mod 资源"
+                              : `${mod.blockCount} 个方块定义`,
+                          ].filter(Boolean);
+                          return (
+                            <article key={mod.id}>
+                              <span
+                                className={
+                                  "addon-dot" + (inactive ? " inactive" : "")
+                                }
+                              />
+                              <div>
+                                <div className="mod-heading">
+                                  <strong>{mod.name}</strong>
+                                  {modIdText && modIdText !== mod.name && (
+                                    <code className="mod-id">{modIdText}</code>
+                                  )}
+                                </div>
+                                <span
+                                  className={
+                                    "addon-state" +
+                                    (inactive ? " inactive" : "")
+                                  }
+                                >
+                                  {mod.compatible === false
+                                    ? "版本不兼容 · 已停用"
+                                    : mod.active === false
+                                    ? "已停用"
+                                    : "已启用"}
+                                </span>
+                                <small
+                                  title={
+                                    mod.source || mod.path || sourceFile || ""
+                                  }
+                                >
+                                  {metaParts.join(" · ")}
+                                </small>
+                                {mod.compatibilityWarning && (
+                                  <p className="addon-compatibility">
+                                    {mod.compatibilityWarning}
+                                  </p>
+                                )}
+                                {mod.description && (
+                                  <p className="addon-description">
+                                    {mod.description}
+                                  </p>
+                                )}
+                                {mod.warnings?.length ? (
+                                  <ul className="addon-warnings">
+                                    {mod.warnings.map((warning, i) => (
+                                      <li key={i}>{warning}</li>
+                                    ))}
+                                  </ul>
+                                ) : null}
+                              </div>
+                            </article>
+                          );
+                        })}
+                    </div>
+                  ) : (
+                    <EmptyList>此项目尚未启用 Mod。</EmptyList>
+                  ),
+                  mods.filter((m) => m.enabled).length
+                )
+              : section(
+                  "项目 Addon",
+                  addons.filter((a) => a.enabled).length ? (
+                    <div className="addon-list">
+                      {addons
+                        .filter((a) => a.enabled)
+                        .map((addon) => (
+                          <article key={addon.id}>
+                            <span
+                              className={
+                                "addon-dot" +
+                                (addon.active === false ||
+                                addon.compatible === false
+                                  ? " inactive"
+                                  : "")
+                              }
+                            />
+                            <div>
+                              <strong>{addon.name}</strong>
+                              <span
+                                className={
+                                  "addon-state" +
+                                  (addon.active === false ||
+                                  addon.compatible === false
+                                    ? " inactive"
+                                    : "")
+                                }
+                              >
+                                {addon.compatible === false
+                                  ? "版本不兼容 · 已停用"
+                                  : addon.active === false
+                                  ? "已停用"
+                                  : "已启用"}
+                              </span>
+                              <small>
+                                {addon.blockCount === undefined
+                                  ? "扩展资源"
+                                  : `${addon.blockCount} 个方块定义`}
+                              </small>
+                              {addon.compatibilityWarning && (
+                                <p className="addon-compatibility">
+                                  {addon.compatibilityWarning}
+                                </p>
+                              )}
+                              {addon.description && (
+                                <p className="addon-description">
+                                  {addon.description}
+                                </p>
+                              )}
+                              {addon.warnings?.length ? (
+                                <ul className="addon-warnings">
+                                  {addon.warnings.map((warning, i) => (
+                                    <li key={i}>{warning}</li>
+                                  ))}
+                                </ul>
+                              ) : null}
+                            </div>
+                          </article>
+                        ))}
+                    </div>
+                  ) : (
+                    <EmptyList>此项目尚未启用 Addon。</EmptyList>
+                  ),
+                  addons.filter((a) => a.enabled).length
+                )}
             {section(
               "参考图对比",
               <>

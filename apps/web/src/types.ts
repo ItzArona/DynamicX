@@ -20,6 +20,8 @@ export interface Project {
   id: string;
   name: string;
   version: string;
+  edition?: "java" | "bedrock";
+  loader?: string;
   createdAt: string;
   updatedAt: string;
   blocks: Block[];
@@ -35,6 +37,76 @@ export interface ProjectSummary {
   version: string;
   blockCount: number;
   entityCount: number;
+}
+export interface Addon {
+  id: string;
+  name: string;
+  path?: string;
+  enabled: boolean;
+  active?: boolean;
+  compatible?: boolean;
+  compatibilityWarning?: string;
+  blockCount?: number;
+  description?: string;
+  warnings?: string[];
+}
+export interface JavaMod {
+  id: string;
+  name: string;
+  version?: string;
+  modVersion?: string;
+  loader?: string;
+  modIds?: string[];
+  source?: string;
+  fileName?: string;
+  path?: string;
+  enabled: boolean;
+  active?: boolean;
+  compatible?: boolean;
+  compatibilityWarning?: string;
+  blockCount?: number;
+  description?: string;
+  warnings?: string[];
+  importedAt?: string;
+}
+export function resolveProjectEdition(
+  project?: { edition?: "java" | "bedrock"; version?: string } | null
+): "java" | "bedrock" {
+  if (project?.edition === "java" || project?.edition === "bedrock") {
+    return project.edition;
+  }
+  if (project?.version && /^1\.(?:20|21)(?:\.\d+)?$/.test(project.version)) {
+    return "java";
+  }
+  return "bedrock";
+}
+export function formatLoaderName(loader?: string | null): string {
+  if (!loader) return "";
+  const lower = loader.toLowerCase();
+  if (lower === "neoforge") return "NeoForge";
+  if (lower === "forge") return "Forge";
+  if (lower === "fabric") return "Fabric";
+  if (lower === "quilt") return "Quilt";
+  return loader;
+}
+export function formatEditionLabel(project: {
+  edition?: "java" | "bedrock";
+  loader?: string;
+  version?: string;
+}): string {
+  const edition = resolveProjectEdition(project);
+  if (edition === "java") {
+    const loader = formatLoaderName(
+      project.loader ||
+        (project.version === "1.21.1"
+          ? "neoforge"
+          : project.version === "1.20.1"
+          ? "forge"
+          : "")
+    );
+    return loader ? `Java · ${loader}` : "Java";
+  }
+  return "Bedrock";
 }
 export interface TextureAnimation {
   ticksPerFrame: number;

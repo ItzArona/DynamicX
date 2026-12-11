@@ -1927,6 +1927,7 @@ button:not(:disabled):active {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.edition-badge,
 .construction-badge,
 .block-count-badge {
   display: inline-flex;
@@ -1938,6 +1939,19 @@ button:not(:disabled):active {
   background: #eef4f8;
   color: #526d82;
   letter-spacing: 0.04em;
+}
+.edition-badge {
+  font-weight: 600;
+}
+.edition-badge[data-edition="java"] {
+  color: #8c4a1c;
+  background: #fdf1e6;
+  border-color: #e4c3a3;
+}
+.edition-badge[data-edition="bedrock"] {
+  color: #2b5f87;
+  background: #e8f2fa;
+  border-color: #b7d0e5;
 }
 .construction-badge i {
   width: 5px;
@@ -1973,10 +1987,27 @@ button:not(:disabled):active {
     font-size: 9px;
     gap: 3px;
   }
+  .edition-badge,
   .construction-badge,
   .block-count-badge {
     padding: 1px 4px;
   }
+}
+.mod-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mod-id {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 9px;
+  color: #6c8397;
+  background: #eaf1f7;
+  border: 1px solid #d5e1ec;
+  border-radius: 3px;
+  padding: 0 4px;
+  line-height: 1.5;
 }
 
 .view-tools > .playback-button {
