@@ -18,9 +18,25 @@ chmod +x dynamicx
 
 Windows 使用 `dynamicx.exe --http`。打开 **http://127.0.0.1:4173**。项目与缓存默认写入可执行文件旁的 `.dynamicx/`，不依赖启动时的工作目录。
 
-将自己的官方 APK（支持 `1.26.62.1_v8a.apk` 等命名）或已解包资源放入旁边的 `MinecraftBE-Resources/`，也可放在程序目录根下或指定 `--resources /path/to/MinecraftBE-Resources`。Bedrock 支持目标版本 **1.26.62.1**、**1.26.0.2** 和 **1.20.12.01**（支持解包新版 `.brarchive` 纹理容器）：一套最新官方分层资源即可按项目版本适配，保留单一来源，无需为旧项目复制目录。未指定目标的新项目默认采用最新支持的 Bedrock 版本 `1.26.62.1`。
+### 资源目录、共享回退与 WebUI 引导
 
-Java 目标支持 **NeoForge 1.21.1（21.1.x）** 和 **Forge 1.20.1（47.x）**，需各自版本的客户端资源。源码环境可运行 `node scripts/fetch-java-resources.mjs --reports` 从 Mojang 官方下载并校验资源、生成方块注册表；资源只保存在被 Git 忽略的 `MinecraftJava-Resources/`。创建项目时分别指定 `version:"1.21.1"` 或 `version:"1.20.1"`，详见[Java 支持](docs/USAGE.md#java-neoforge--forge)。
+资源与外部运行目录统一收敛到 `.dynamicx-res/`（可通过环境变量 `DYNAMICX_RES_ROOT` 覆盖），同时向后兼容旧目录 `MinecraftJava-Resources/`、`MinecraftBE-Resources/` 与 `--resources`：
+
+```text
+.dynamicx-res/
+├── resources/
+│   ├── java/       # Java 原版客户端资源与方块注册表
+│   └── bedrock/    # Bedrock 官方 APK 或解包资源（可选）
+├── servers/
+│   ├── java/       # 外部 Java 服务端（预留/引导布局）
+│   └── bedrock/    # 外部 BDS + LeviLamina 服务端（预留/引导布局）
+└── cache/
+    └── downloads/  # 下载缓存
+```
+
+- **WebUI 自动检测与 Onboarding 引导**：打开 WebUI 时自动检测本地资源与服务端状态；缺少资源时弹出引导窗口，支持在 **BMCLAPI**（镜像）与 **Official**（Mojang 官方）源间一键下载安装，也可按需导入 Bedrock APK。网络下载仅在进程内使用代理环境变量 `DYNAMICX_PROXY_URL`（默认 `http://127.0.0.1:7890`）。后端提供 `/api/onboarding/status`、`/api/onboarding/install`（别名 `/api/onboarding/start`）、`/api/onboarding/jobs/:id`、`/api/onboarding/cancel`、`/api/onboarding/import-apk` 接口，并通过 `/api/events`（SSE）推送实时进度。
+- **Java-to-Bedrock 共享资源回退（`resourceMode: "java-shared"`）**：只需导入一套 Java 原版客户端资源，即可同时启用 Java 与 Bedrock 项目的纹理预览与编辑，无需准备 Bedrock APK；仍支持可选导入 Bedrock 官方 APK（如 `1.26.62.1_v8a.apk`）或已解包 `.brarchive` 资源以使用 Bedrock 原生分层材质。
+- **支持的目标版本**：Bedrock 支持 **1.26.62.1**（新建默认）、**1.26.0.2** 和 **1.20.12.01**（单一最新官方分层资源可按项目版本适配）；Java 支持 **NeoForge 1.21.1（21.1.x）** 与 **Forge 1.20.1（47.x）**（源码环境亦可运行 `node scripts/fetch-java-resources.mjs --reports` 拉取并校验资源，详见[Java 支持](docs/USAGE.md#java-neoforge--forge)）。
 
 ## 接入 MCP
 
@@ -67,7 +83,7 @@ Windows 的 `command` 使用 `dynamicx.exe` 绝对路径。路径与端口选项
 
 ## 文档
 
-[使用与资源](docs/USAGE.md) · [57 个 MCP 工具](docs/TOOLS.md) · [开发与测试](docs/DEVELOPMENT.md) · [单文件打包](docs/PACKAGING.md) · [架构与协议](docs/ARCHITECTURE.md) · [真实运行时预演计划](docs/REHEARSAL_PLAN.md)
+[使用与资源](docs/USAGE.md) · [57 个 MCP 工具](docs/TOOLS.md) · [开发与测试](docs/DEVELOPMENT.md) · [单文件打包](docs/PACKAGING.md) · [架构与协议](docs/ARCHITECTURE.md) · [真实运行时预演计划](docs/REHEARSAL_PLAN.md) · [预演实施进度](docs/REHEARSAL_PROGRESS.md)
 
 Mojang / Microsoft 的原版资源不随源码、公开构建产物或世界导出分发；本机私有 `--resource-config` 内嵌资源不授予再分发许可；用户显式启用的 Addon 按其授权随世界打包。本项目不是 Mojang 或 Microsoft 官方产品。
 
