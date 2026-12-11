@@ -186,20 +186,31 @@ export default function App() {
     !!displayVersion &&
     (versionInfo?.recommended === true ||
       displayVersion === recommendedVersion);
-  const resourceMode =
-    versionInfo?.resourceMode || (versionInfo?.available ? "exact" : "missing");
+  const resourceMode: "exact" | "shared" | "java-shared" | "missing" =
+    (versionInfo?.resourceMode as
+      | "exact"
+      | "shared"
+      | "java-shared"
+      | "missing"
+      | undefined) || (versionInfo?.available ? "exact" : "missing");
   const resourceVersion =
     versionInfo?.resourceVersion ||
     (versionInfo?.available ? displayVersion : undefined);
   const resourceLabel = !status
     ? "检查资源中"
     : versionInfo?.available
-    ? `${resourceMode === "shared" ? "共享官方资源" : "官方资源"} ${
-        resourceVersion || ""
-      }`
+    ? `${
+        resourceMode === "java-shared"
+          ? "复用 Java 资源"
+          : resourceMode === "shared"
+          ? "共享官方资源"
+          : "官方资源"
+      } ${resourceVersion || ""}`.trim()
     : "未找到可用官方资源";
   const resourceHint =
-    resourceMode === "shared"
+    resourceMode === "java-shared"
+      ? "当前基岩版项目复用 Java 官方资源渲染"
+      : resourceMode === "shared"
       ? "按项目版本适配官方分层资源"
       : versionInfo?.available
       ? "已加载官方资源"
@@ -764,7 +775,7 @@ export default function App() {
                     recommendedVersion ? "，最新推荐 " + recommendedVersion : ""
                   }`
               : "未明确指定版本时，LLM 默认创建最新版本项目"}
-            {resourceMode === "shared"
+            {resourceMode === "shared" || resourceMode === "java-shared"
               ? `。${resourceHint}`
               : versionInfo?.note && !versionInfo.available
               ? `。${versionInfo.note}`
@@ -1088,7 +1099,9 @@ export default function App() {
                 {resourceLabel}
                 {versionInfo?.available
                   ? ` · ${
-                      resourceMode === "shared"
+                      resourceMode === "java-shared"
+                        ? "Java 共享"
+                        : resourceMode === "shared"
                         ? "按项目版本适配"
                         : "资源已就绪"
                     }`

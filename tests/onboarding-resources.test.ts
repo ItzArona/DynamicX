@@ -459,7 +459,7 @@ test("Onboarding HTTP API provisions BMCLAPI/Official Java resources & servers v
       existsSync(
         join(
           sandbox,
-          ".dynamicx-res/servers/bedrock/bds-ll/plugins/dynamicx-rehearsal/manifest.json"
+          ".dynamicx-res/servers/bedrock/bds-ll/mods/DynamicXBedrockRehearsal/manifest.json"
         )
       )
     );
@@ -476,7 +476,8 @@ test("Onboarding HTTP API provisions BMCLAPI/Official Java resources & servers v
     assert.equal(afterInstall.bedrockResources.nativeApkImported, false);
     assert.equal(afterInstall.servers.java.ready, true);
     assert.equal(afterInstall.servers.java.pluginsReady, true);
-    assert.equal(afterInstall.servers.bedrock.pluginsReady, true);
+    assert.equal(afterInstall.servers.bedrock.installed, false);
+    assert.equal(afterInstall.servers.bedrock.pluginsReady, false);
     assert.ok(events.some((e) => e.type === "onboarding"));
     assert.ok(events.some((e) => e.type === "resources"));
 
@@ -529,6 +530,115 @@ test("Onboarding HTTP API provisions BMCLAPI/Official Java resources & servers v
     server.close();
     server.closeAllConnections();
     service.close();
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+test("Bedrock LeviLamina onboarding aligns executable, runtime files, and DynamicXBedrockRehearsal plugin staging order", async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), "dynamicx-ll-layout-"));
+  const mockTransport: OnboardingTransport = {
+    async fetchJson(url) {
+      throw new Error(`Unexpected network call: ${url}`);
+    },
+    async downloadFile(url) {
+      throw new Error(`Unexpected download call: ${url}`);
+    },
+  };
+  try {
+    const resources = new Resources(sandbox, join(sandbox, ".dynamicx"));
+    await resources.init();
+    const onboarding = new OnboardingManager(sandbox, resources, () => {}, {
+      transport: mockTransport,
+    });
+
+    const bdsDir = join(sandbox, ".dynamicx-res/servers/bedrock/bds-ll");
+    const targetPluginDir = join(bdsDir, "mods/DynamicXBedrockRehearsal");
+
+    // 1. Place real LeviLamina runtime files + bedrock_server_mod.exe, and stage plugin from (b) .local/runtimes fallback
+    await put(join(bdsDir, "bedrock_server_mod.exe"), "MZ-bds-mod");
+    await put(join(bdsDir, "PreLoader.dll"), "MZ-preloader");
+    await put(join(bdsDir, "mods/LeviLamina/LeviLamina.dll"), "MZ-ll");
+    await put(join(bdsDir, "bedrock_runtime_data/placeholder.txt"), "data");
+
+    const runtimeModDir = join(
+      sandbox,
+      ".local/runtimes/bedrock-bds-1.26.60.6-ll-26.60.13/mods/DynamicXBedrockRehearsal"
+    );
+    await put(
+      join(runtimeModDir, "DynamicXBedrockRehearsal.dll"),
+      "DLL-FROM-RUNTIME"
+    );
+    await put(join(runtimeModDir, "manifest.json"), {
+      name: "DynamicXBedrockRehearsal",
+      entry: "DynamicXBedrockRehearsal.dll",
+      version: "0.1.0-runtime",
+      type: "native",
+    });
+
+    const job1 = onboarding.startInstall({
+      installJavaResources: false,
+      installJavaServer: false,
+      installBedrockServer: true,
+      installPlugins: true,
+    });
+    for (let i = 0; i < 40; i++) {
+      if (onboarding.getJob(job1.id)?.status !== "running") break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(onboarding.getJob(job1.id)?.status, "completed");
+    assert.equal(
+      await readFile(
+        join(targetPluginDir, "DynamicXBedrockRehearsal.dll"),
+        "utf8"
+      ),
+      "DLL-FROM-RUNTIME"
+    );
+    const stagedManifest1 = JSON.parse(
+      await readFile(join(targetPluginDir, "manifest.json"), "utf8")
+    );
+    assert.equal(stagedManifest1.version, "0.1.0-runtime");
+
+    const status1 = onboarding.getStatus();
+    assert.equal(status1.servers.bedrock.installed, true);
+    assert.equal(status1.servers.bedrock.ready, true);
+    assert.equal(status1.servers.bedrock.pluginsReady, true);
+    assert.equal(status1.servers.bedrock.state, "ready");
+
+    // 2. Compiled artifact in (a) native/bedrock-rehearsal/bin/DynamicXBedrockRehearsal takes priority over (b)
+    const binModDir = join(
+      sandbox,
+      "native/bedrock-rehearsal/bin/DynamicXBedrockRehearsal"
+    );
+    await put(join(binModDir, "DynamicXBedrockRehearsal.dll"), "DLL-FROM-BIN");
+    await put(join(binModDir, "manifest.json"), {
+      name: "DynamicXBedrockRehearsal",
+      entry: "DynamicXBedrockRehearsal.dll",
+      version: "0.1.0-bin",
+      type: "native",
+    });
+
+    const job2 = onboarding.startInstall({
+      installJavaResources: false,
+      installJavaServer: false,
+      installBedrockServer: false,
+      installPlugins: true,
+    });
+    for (let i = 0; i < 40; i++) {
+      if (onboarding.getJob(job2.id)?.status !== "running") break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(onboarding.getJob(job2.id)?.status, "completed");
+    assert.equal(
+      await readFile(
+        join(targetPluginDir, "DynamicXBedrockRehearsal.dll"),
+        "utf8"
+      ),
+      "DLL-FROM-BIN"
+    );
+    const stagedManifest2 = JSON.parse(
+      await readFile(join(targetPluginDir, "manifest.json"), "utf8")
+    );
+    assert.equal(stagedManifest2.version, "0.1.0-bin");
+  } finally {
     await rm(sandbox, { recursive: true, force: true });
   }
 });

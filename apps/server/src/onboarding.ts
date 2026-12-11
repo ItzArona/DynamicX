@@ -21,6 +21,10 @@ import {
 
 export const DEFAULT_PROXY_URL = "http://127.0.0.1:7890";
 export const DEFAULT_JAVA_VERSION = "1.21.1" as const;
+const BEDROCK_LL_PLUGIN_NAME = "DynamicXBedrockRehearsal";
+const BEDROCK_LL_PLUGIN_DLL = "DynamicXBedrockRehearsal.dll";
+const BEDROCK_LL_PLUGIN_MANIFEST = "manifest.json";
+const BEDROCK_LL_RUNTIME_PROFILE = "bedrock-bds-1.26.60.6-ll-26.60.13";
 export type OnboardingSource = "official" | "bmclapi";
 export type OnboardingItemState = "ready" | "shared" | "partial" | "missing";
 export type OnboardingStepStatus =
@@ -101,6 +105,7 @@ export interface OnboardingStatus {
     };
     bedrock: OnboardingComponentStatus & {
       ready: boolean;
+      installed: boolean;
       id: string;
       version: string | null;
       loader: string;
@@ -630,36 +635,74 @@ export class OnboardingManager {
     };
   }
 
+  private hasBedrockExecutable(dir: string) {
+    return (
+      existsSync(join(dir, "bedrock_server_mod.exe")) ||
+      existsSync(join(dir, "bedrock_server.exe")) ||
+      existsSync(join(dir, "bedrock_server"))
+    );
+  }
+
+  private hasLeviLaminaRuntime(dir: string) {
+    return (
+      existsSync(join(dir, "PreLoader.dll")) &&
+      existsSync(join(dir, "mods", "LeviLamina", "LeviLamina.dll")) &&
+      existsSync(join(dir, "bedrock_runtime_data"))
+    );
+  }
+
+  private detectBedrockPluginLayout(dir: string) {
+    const pluginDir = join(dir, "mods", BEDROCK_LL_PLUGIN_NAME);
+    const hasDll = existsSync(join(pluginDir, BEDROCK_LL_PLUGIN_DLL));
+    const hasManifest = existsSync(join(pluginDir, BEDROCK_LL_PLUGIN_MANIFEST));
+    return {
+      pluginDir,
+      hasDll,
+      hasManifest,
+      ready: hasDll && hasManifest,
+    };
+  }
+
   private detectBedrockServer() {
     const dir = join(this.resRoot, "servers", "bedrock", "bds-ll");
     const manifest = readJsonSafe(join(dir, "dynamicx-server.json"));
-    const hasBinary =
-      existsSync(join(dir, "bedrock_server.exe")) ||
-      existsSync(join(dir, "bedrock_server"));
-    const hasPlugin =
-      Boolean(manifest?.pluginsInstalled) ||
-      existsSync(join(dir, "plugins", "dynamicx-rehearsal", "manifest.json")) ||
-      existsSync(
-        join(dir, "plugins", "dynamicx-rehearsal", "dynamicx-rehearsal.dll")
-      );
-    if (hasBinary || manifest) {
+    const hasModBinary = existsSync(join(dir, "bedrock_server_mod.exe"));
+    const hasBinary = this.hasBedrockExecutable(dir);
+    const hasLeviLamina = this.hasLeviLaminaRuntime(dir);
+    const plugin = this.detectBedrockPluginLayout(dir);
+    const pluginsReady = plugin.ready;
+    const pluginsInstalled =
+      pluginsReady || plugin.hasManifest || Boolean(manifest?.pluginsInstalled);
+    if (
+      hasBinary ||
+      hasLeviLamina ||
+      manifest ||
+      plugin.hasManifest ||
+      plugin.hasDll
+    ) {
+      const installed = hasBinary;
       const ready = hasBinary || Boolean(manifest?.ready);
       return {
         state: (ready ? "ready" : "partial") as OnboardingItemState,
         label: "Bedrock BDS + LeviLamina",
         detail: ready
-          ? hasPlugin
-            ? "BDS + LeviLamina & rehearsal plugin ready"
+          ? pluginsReady
+            ? hasModBinary && hasLeviLamina
+              ? "BDS + LeviLamina & DynamicXBedrockRehearsal plugin ready"
+              : "BDS + LeviLamina & rehearsal plugin ready"
+            : plugin.hasManifest
+            ? "BDS + LeviLamina ready; DynamicXBedrockRehearsal.dll not built yet"
             : "BDS + LeviLamina directory ready"
-          : "Layout prepared; place bedrock_server binary to enable live rehearsal",
+          : "Layout prepared; place bedrock_server_mod.exe (with PreLoader.dll, mods/LeviLamina/LeviLamina.dll, bedrock_runtime_data) to enable live rehearsal",
         versions: manifest?.version ? [manifest.version] : [],
         path: dir,
         ready,
+        installed,
         id: "bds-ll",
         version: manifest?.version || null,
         loader: "levilamina",
-        pluginsReady: hasPlugin,
-        pluginsInstalled: hasPlugin,
+        pluginsReady,
+        pluginsInstalled,
         legacyDetected: false,
       };
     }
@@ -675,6 +718,12 @@ export class OnboardingManager {
         }
       } catch {}
     }
+    const legacyInstalled = legacyPath
+      ? this.hasBedrockExecutable(legacyPath)
+      : false;
+    const legacyPlugin = legacyPath
+      ? this.detectBedrockPluginLayout(legacyPath)
+      : { ready: false, hasManifest: false };
     return {
       state: (legacyPath ? "partial" : "missing") as OnboardingItemState,
       label: "Bedrock BDS + LeviLamina",
@@ -684,11 +733,12 @@ export class OnboardingManager {
       versions: [],
       path: legacyPath,
       ready: Boolean(legacyPath),
+      installed: legacyInstalled,
       id: "bds-ll",
       version: null,
       loader: "levilamina",
-      pluginsReady: false,
-      pluginsInstalled: false,
+      pluginsReady: legacyPlugin.ready,
+      pluginsInstalled: legacyPlugin.ready || legacyPlugin.hasManifest,
       legacyDetected: Boolean(legacyPath),
     };
   }
@@ -1198,14 +1248,14 @@ export class OnboardingManager {
     _signal: AbortSignal
   ) {
     const serverDir = join(this.resRoot, "servers", "bedrock", "bds-ll");
-    await mkdir(join(serverDir, "plugins"), { recursive: true });
+    await mkdir(join(serverDir, "mods"), { recursive: true });
     await mkdir(join(serverDir, "behavior_packs"), { recursive: true });
     await mkdir(join(serverDir, "resource_packs"), { recursive: true });
     await mkdir(join(serverDir, "worlds"), { recursive: true });
 
-    const hasBinary =
-      existsSync(join(serverDir, "bedrock_server.exe")) ||
-      existsSync(join(serverDir, "bedrock_server"));
+    const hasModBinary = existsSync(join(serverDir, "bedrock_server_mod.exe"));
+    const hasBinary = this.hasBedrockExecutable(serverDir);
+    const hasLeviLamina = this.hasLeviLaminaRuntime(serverDir);
     const manifestPath = join(serverDir, "dynamicx-server.json");
     const existing = readJsonSafe(manifestPath) || {};
     const manifest = {
@@ -1213,14 +1263,24 @@ export class OnboardingManager {
       id: "bds-ll",
       edition: "bedrock",
       loader: "levilamina",
+      executable: hasModBinary
+        ? "bedrock_server_mod.exe"
+        : existsSync(join(serverDir, "bedrock_server.exe"))
+        ? "bedrock_server.exe"
+        : existsSync(join(serverDir, "bedrock_server"))
+        ? "bedrock_server"
+        : null,
       ready: hasBinary || Boolean(existing.ready),
       binaryPresent: hasBinary,
+      leviLaminaPresent: hasLeviLamina,
       updatedAt: new Date().toISOString(),
     };
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
     step.detail = hasBinary
-      ? "Bedrock BDS + LeviLamina directory verified"
-      : "Prepared .dynamicx-res/servers/bedrock/bds-ll layout";
+      ? hasModBinary && hasLeviLamina
+        ? "Bedrock BDS + LeviLamina runtime verified"
+        : "Bedrock BDS executable verified"
+      : "Prepared .dynamicx-res/servers/bedrock/bds-ll LeviLamina layout";
     this.appendLog(job, `Prepared Bedrock server directory at ${serverDir}`);
   }
 
@@ -1229,54 +1289,89 @@ export class OnboardingManager {
     step: OnboardingStep,
     _signal: AbortSignal
   ) {
-    // Stage Bedrock rehearsal plugin if built locally in native/bedrock-rehearsal
+    // Stage Bedrock rehearsal plugin into real LeviLamina mod layout:
+    // .dynamicx-res/servers/bedrock/bds-ll/mods/DynamicXBedrockRehearsal/{DynamicXBedrockRehearsal.dll, manifest.json}
     const bdsPluginDir = join(
       this.resRoot,
       "servers",
       "bedrock",
       "bds-ll",
-      "plugins",
-      "dynamicx-rehearsal"
+      "mods",
+      BEDROCK_LL_PLUGIN_NAME
     );
     await mkdir(bdsPluginDir, { recursive: true });
-    const builtDllCandidates = [
+
+    const artifactDirCandidates = [
       join(
         this.root,
         "native",
         "bedrock-rehearsal",
-        "build",
-        "Release",
-        "dynamicx-rehearsal.dll"
+        "bin",
+        BEDROCK_LL_PLUGIN_NAME
       ),
       join(
         this.root,
-        "native",
-        "bedrock-rehearsal",
-        "build",
-        "dynamicx-rehearsal.dll"
+        ".local",
+        "runtimes",
+        BEDROCK_LL_RUNTIME_PROFILE,
+        "mods",
+        BEDROCK_LL_PLUGIN_NAME
       ),
     ];
+
     let copiedDll = false;
-    for (const candidate of builtDllCandidates) {
-      if (existsSync(candidate)) {
-        await copyFile(candidate, join(bdsPluginDir, "dynamicx-rehearsal.dll"));
+    let copiedManifest = false;
+    for (const candidateDir of artifactDirCandidates) {
+      const candidateDll = join(candidateDir, BEDROCK_LL_PLUGIN_DLL);
+      const candidateManifest = join(candidateDir, BEDROCK_LL_PLUGIN_MANIFEST);
+      if (existsSync(candidateDll)) {
+        await copyFile(candidateDll, join(bdsPluginDir, BEDROCK_LL_PLUGIN_DLL));
         copiedDll = true;
+        if (existsSync(candidateManifest)) {
+          await copyFile(
+            candidateManifest,
+            join(bdsPluginDir, BEDROCK_LL_PLUGIN_MANIFEST)
+          );
+          copiedManifest = true;
+        }
         break;
       }
     }
-    const pluginManifest = {
-      name: "dynamicx-rehearsal",
-      entry: "dynamicx-rehearsal.dll",
-      type: "native",
-      version: "0.1.0",
-      binaryStaged: copiedDll,
-      installedAt: new Date().toISOString(),
-    };
-    await writeFile(
-      join(bdsPluginDir, "manifest.json"),
-      JSON.stringify(pluginManifest, null, 2),
-      "utf8"
-    );
+
+    if (!copiedManifest) {
+      const sourceManifest = join(
+        this.root,
+        "native",
+        "bedrock-rehearsal",
+        BEDROCK_LL_PLUGIN_MANIFEST
+      );
+      if (existsSync(sourceManifest)) {
+        await copyFile(
+          sourceManifest,
+          join(bdsPluginDir, BEDROCK_LL_PLUGIN_MANIFEST)
+        );
+      } else {
+        const pluginManifest = {
+          name: BEDROCK_LL_PLUGIN_NAME,
+          entry: BEDROCK_LL_PLUGIN_DLL,
+          type: "native",
+          version: "0.1.0",
+          description:
+            "DynamicX Bedrock rehearsal plugin manifest (DLL not built yet; build native/bedrock-rehearsal to stage DynamicXBedrockRehearsal.dll).",
+          dependencies: [],
+          extraInfo: {
+            dynamicxProfile: BEDROCK_LL_RUNTIME_PROFILE,
+            binaryStaged: copiedDll,
+            installedAt: new Date().toISOString(),
+          },
+        };
+        await writeFile(
+          join(bdsPluginDir, BEDROCK_LL_PLUGIN_MANIFEST),
+          JSON.stringify(pluginManifest, null, 2),
+          "utf8"
+        );
+      }
+    }
 
     const bdsManifestPath = join(
       this.resRoot,
@@ -1290,7 +1385,9 @@ export class OnboardingManager {
       edition: "bedrock",
       loader: "levilamina",
     };
-    bdsManifest.pluginsInstalled = true;
+    bdsManifest.pluginsInstalled = copiedDll;
+    bdsManifest.pluginManifestStaged = true;
+    bdsManifest.pluginBinaryStaged = copiedDll;
     await writeFile(
       bdsManifestPath,
       JSON.stringify(bdsManifest, null, 2),
@@ -1332,8 +1429,8 @@ export class OnboardingManager {
     }
 
     step.detail = copiedDll
-      ? "Staged native rehearsal plugin & manifests"
-      : "Staged rehearsal plugin manifests";
+      ? "Staged DynamicXBedrockRehearsal.dll & manifest.json into mods/DynamicXBedrockRehearsal"
+      : "Staged DynamicXBedrockRehearsal manifest.json (DynamicXBedrockRehearsal.dll not built yet)";
     this.appendLog(job, step.detail);
   }
 
