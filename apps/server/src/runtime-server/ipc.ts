@@ -8,6 +8,7 @@ export class RuntimeIpc {
   private buffer = Buffer.alloc(0);
   private pending?: {
     id: string;
+    responseBytes: number;
     resolve: (value: any) => void;
     reject: (error: Error) => void;
   };
@@ -55,54 +56,70 @@ export class RuntimeIpc {
     this.pending = undefined;
   }
   private receive(chunk: Buffer): void {
-    if (this.buffer.length + chunk.length > 4 * 1024 * 1024) {
-      this.fail(
-        runtimeError("IPC_FRAME_LIMIT", "Runtime response exceeds 4 MiB")
-      );
-      this.socket.destroy();
-      return;
-    }
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    let nl: number;
-    while ((nl = this.buffer.indexOf(10)) >= 0) {
-      const line = this.buffer.subarray(0, nl);
-      this.buffer = this.buffer.subarray(nl + 1);
+    if (this.failure) return;
+    try {
+      const pending = this.pending;
+      if (!pending)
+        throw runtimeError("IPC_PROTOCOL", "Unsolicited runtime response");
+      pending.responseBytes += chunk.length;
+      if (pending.responseBytes > 4 * 1024 * 1024)
+        throw runtimeError(
+          "IPC_FRAME_LIMIT",
+          "Runtime response exceeds the per-request 4 MiB budget"
+        );
+      this.buffer = Buffer.concat([this.buffer, chunk]);
+      const newline = this.buffer.indexOf(10);
+      if (newline < 0) return;
+      if (newline !== this.buffer.length - 1)
+        throw runtimeError(
+          "IPC_PROTOCOL",
+          "A request must have exactly one response frame"
+        );
+      let value: any;
       try {
-        const value = JSON.parse(line.toString("utf8"));
-        if (
-          !this.pending ||
-          value.id !== this.pending.id ||
-          typeof value.ok !== "boolean"
-        )
-          throw runtimeError(
-            "IPC_PROTOCOL",
-            "Uncorrelated or invalid runtime response"
-          );
-        const pending = this.pending;
-        this.pending = undefined;
-        if (!value.ok)
-          pending.reject(
-            runtimeError(
-              value.error?.code ?? "IPC_ERROR",
-              String(value.error?.message ?? "Runtime operation failed")
-            )
-          );
-        else if (
-          !value.result ||
-          typeof value.result !== "object" ||
-          Array.isArray(value.result)
-        )
-          pending.reject(
-            runtimeError(
-              "IPC_PROTOCOL",
-              "Runtime response result must be an object"
-            )
-          );
-        else pending.resolve(value.result);
-      } catch (error) {
-        this.fail(error as Error);
-        this.socket.destroy();
+        value = JSON.parse(
+          new TextDecoder("utf-8", { fatal: true }).decode(
+            this.buffer.subarray(0, newline)
+          )
+        );
+      } catch {
+        throw runtimeError(
+          "IPC_PROTOCOL",
+          "Runtime response must be valid UTF-8 JSON"
+        );
       }
+      if (
+        !value ||
+        typeof value !== "object" ||
+        Array.isArray(value) ||
+        value.id !== pending.id ||
+        typeof value.ok !== "boolean"
+      )
+        throw runtimeError(
+          "IPC_PROTOCOL",
+          "Uncorrelated or invalid runtime response"
+        );
+      const object = (item: unknown) =>
+        !!item && typeof item === "object" && !Array.isArray(item);
+      if (
+        value.ok
+          ? !object(value.result) || value.error !== undefined
+          : !object(value.error) ||
+            typeof value.error.code !== "string" ||
+            typeof value.error.message !== "string" ||
+            value.result !== undefined
+      )
+        throw runtimeError(
+          "IPC_PROTOCOL",
+          "Runtime response has an invalid result/error envelope"
+        );
+      this.buffer = Buffer.alloc(0);
+      if (value.ok) pending.resolve(value.result);
+      else pending.reject(runtimeError(value.error.code, value.error.message));
+    } catch (error) {
+      this.fail(error as Error);
+      this.buffer = Buffer.alloc(0);
+      this.socket.destroy();
     }
   }
   async request(
@@ -115,8 +132,25 @@ export class RuntimeIpc {
     if (this.failure) throw this.failure;
     if (this.pending)
       throw runtimeError("IPC_BUSY", "Await the previous IPC operation");
+    if (
+      !/^[a-z_]+$/.test(op) ||
+      !fields ||
+      typeof fields !== "object" ||
+      Array.isArray(fields) ||
+      Object.hasOwn(fields, "id") ||
+      Object.hasOwn(fields, "op")
+    )
+      throw runtimeError(
+        "IPC_PROTOCOL",
+        "Invalid operation or reserved request fields"
+      );
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+      throw runtimeError(
+        "IPC_PROTOCOL",
+        "IPC deadline must be finite and positive"
+      );
     const id = randomUUID(),
-      frame = JSON.stringify({ id, op, ...fields }) + "\n";
+      frame = JSON.stringify({ ...fields, id, op }) + "\n";
     if (Buffer.byteLength(frame) > 64 * 1024)
       throw runtimeError("IPC_FRAME_LIMIT", "Runtime request exceeds 64 KiB");
     return new Promise((resolve, reject) => {
@@ -137,6 +171,7 @@ export class RuntimeIpc {
       }, timeoutMs);
       this.pending = {
         id,
+        responseBytes: 0,
         resolve: (value) => done(undefined, value),
         reject: (error) => done(error),
       };

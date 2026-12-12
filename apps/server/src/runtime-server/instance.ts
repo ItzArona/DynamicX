@@ -18,6 +18,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { unzipSync } from "fflate";
 import { fileDigest } from "./config.js";
 import { RuntimeIpc } from "./ipc.js";
+import { StringDecoder } from "node:string_decoder";
+import { disableBedrockUploads, redactRuntimeText } from "./privacy.js";
 import { JavaRcon } from "./rcon.js";
 import {
   checkAborted,
@@ -158,6 +160,10 @@ export class RuntimeInstance {
   private spawnError?: Error;
   private stdout = "";
   private logBytes = 0;
+  private logStreams = new Map<
+    string,
+    { decoder: StringDecoder; line: string; dropping: boolean }
+  >();
   private logTail: Promise<void> = Promise.resolve();
   private forced = false;
   private cleaned = false;
@@ -265,6 +271,8 @@ export class RuntimeInstance {
           ]
         : [
             "server-portv6=" + secondaryPort,
+            "transport=nethernet",
+            `server-udp-ports=127.0.0.1:${gamePort}:${gamePort}`,
             "allow-list=true",
             "enable-lan-visibility=false",
             "emit-server-telemetry=false",
@@ -280,6 +288,7 @@ export class RuntimeInstance {
         "[]\n"
       );
       if (java) await writeFile(join(root, "eula.txt"), "eula=true\n");
+      else await disableBedrockUploads(root);
       await log(
         `Owned runtime prepared; run=${runId}; instance=${instance.sessionId}; source=${installed.source}; world archive installed before launch; no source world was copied.`
       );
@@ -289,13 +298,34 @@ export class RuntimeInstance {
       throw error;
     }
   }
-  private appendLog(stream: string, chunk: Buffer): void {
+  private appendLog(stream: string, chunk: Buffer, final = false): void {
     if (this.logBytes >= 1024 * 1024) return;
-    const text = chunk.toString("utf8").slice(0, 4096);
-    this.logBytes += Buffer.byteLength(text);
-    this.logTail = this.logTail
-      .then(() => this.log(`[${stream}] ${text}`))
-      .catch(() => undefined);
+    let state = this.logStreams.get(stream);
+    if (!state) {
+      state = { decoder: new StringDecoder("utf8"), line: "", dropping: false };
+      this.logStreams.set(stream, state);
+    }
+    const text =
+      state.decoder.write(chunk) + (final ? state.decoder.end() + "\n" : "");
+    // Redact complete lines, not chunks: a credential may be split across stdout writes.
+    for (const part of text.split(/(?<=\n)/)) {
+      if (!state.dropping) state.line += part;
+      if (state.line.length > 16384) {
+        state.line = "";
+        state.dropping = true;
+      }
+      if (!part.endsWith("\n")) continue;
+      const safe = state.dropping
+        ? "[oversize log line omitted]\n"
+        : redactRuntimeText(state.line, this.token);
+      state.line = "";
+      state.dropping = false;
+      this.logBytes += Buffer.byteLength(safe);
+      if (this.logBytes > 1024 * 1024) break;
+      this.logTail = this.logTail
+        .then(() => this.log(`[${stream}] ${safe}`))
+        .catch(() => undefined);
+    }
   }
   assertAlive(): void {
     if (this.spawnError) throw this.spawnError;
@@ -463,6 +493,8 @@ export class RuntimeInstance {
           "Owned child has not exited; temporary world is preserved and the runtime queue is blocked"
         );
     }
+    for (const stream of this.logStreams.keys())
+      this.appendLog(stream, Buffer.alloc(0), true);
     await this.logTail;
     if (!this.cleaned) {
       const info = await lstat(this.root);

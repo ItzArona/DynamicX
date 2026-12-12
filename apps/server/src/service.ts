@@ -61,7 +61,9 @@ export class Service extends EventEmitter {
   rehearsal?: RehearsalManager;
   private rehearsalOpening?: Promise<RehearsalManager>;
   private closed = false;
-  private queue: Promise<unknown> = Promise.resolve();
+  private projectQueues = new Map<string, Promise<void>>();
+  private sharedWrites: Promise<void> = Promise.resolve();
+  private inFlight = new Set<Promise<unknown>>();
   engineReady = false;
   private closePromise?: Promise<void>;
   constructor(
@@ -141,19 +143,60 @@ export class Service extends EventEmitter {
       },
     };
   }
-  call(name: string, args: unknown): Promise<any> {
+  call(name: string, input: unknown): Promise<any> {
     if (this.closed) return Promise.reject(new Error("Service is closed"));
-    if (
-      name === "dry_run" ||
-      name === "dry_run_inspect" ||
-      name === "dry_run_cancel"
-    )
-      return this.callRuntime(name, args);
-    return this.shortQueue(() => this.dispatch(name, args));
+    const tool = toolsByName.get(name);
+    if (!tool) return Promise.reject(new Error("Unknown tool: " + name));
+    const parsed = tool.schema.safeParse(input);
+    if (!parsed.success)
+      return Promise.reject(
+        new Error("Invalid arguments: " + parsed.error.message)
+      );
+    const args = parsed.data as Record<string, any>;
+    const runtime = ["dry_run", "dry_run_inspect", "dry_run_cancel"].includes(
+      name
+    );
+    const sharedMutation =
+      name === "resource_import" ||
+      (name === "addon_manage" && args.action !== "list") ||
+      (name === "asset_library" && ["save", "remove"].includes(args.action));
+    const result = runtime
+      ? this.callRuntime(name, args)
+      : this.projectQueue(
+          args.projectId,
+          () => this.dispatch(name, args),
+          sharedMutation
+        );
+    this.inFlight.add(result);
+    const settled = () => {
+      this.inFlight.delete(result);
+    };
+    void result.then(settled, settled);
+    return result;
   }
-  private shortQueue<T>(action: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(action, action);
-    this.queue = result.catch(() => {});
+  private projectQueue<T>(
+    projectId: string | undefined,
+    action: () => Promise<T>,
+    sharedMutation = false
+  ): Promise<T> {
+    // Reserve dependencies at submission time: no nested locks or cross-project head-of-line blocking.
+    const dependencies: Promise<void>[] = [];
+    if (projectId && this.projectQueues.has(projectId))
+      dependencies.push(this.projectQueues.get(projectId)!);
+    if (sharedMutation) dependencies.push(this.sharedWrites);
+    const result = Promise.all(dependencies).then(action);
+    const tail = result.then(
+      () => undefined,
+      () => undefined
+    );
+    if (projectId) {
+      this.projectQueues.set(projectId, tail);
+      void tail.then(() => {
+        if (this.projectQueues.get(projectId) === tail)
+          this.projectQueues.delete(projectId);
+      });
+    }
+    if (sharedMutation) this.sharedWrites = tail;
     return result;
   }
   private runtimeManager(): Promise<RehearsalManager> {
@@ -185,8 +228,8 @@ export class Service extends EventEmitter {
             .join("; ")
       );
     const args = parsed.data as Record<string, any>;
-    const manager = await this.runtimeManager();
     if (name !== "dry_run") {
+      const manager = await this.runtimeManager();
       const run = await manager.inspect(args.runId);
       if (run.projectId !== args.projectId)
         throw runtimeError(
@@ -198,8 +241,8 @@ export class Service extends EventEmitter {
         result: await inspectDryRun(manager, args.projectId, args.runId, args),
       };
     }
-    // Only the revision snapshot enters the editor queue; discovery and execution stay outside it.
-    const snapshot = await this.shortQueue(async () => {
+    // Capture behind this project's edits only; discovery and execution never hold its queue.
+    const snapshot = await this.projectQueue(args.projectId, async () => {
       if (this.closed) throw new Error("Service is closed");
       const project = await this.store.get(args.projectId);
       if (
@@ -212,6 +255,7 @@ export class Service extends EventEmitter {
         );
       return structuredClone(project);
     });
+    const manager = await this.runtimeManager();
     await manager.refreshRuntimeProfiles();
     return { result: await dryRun(snapshot, args as DryRunArguments, manager) };
   }
@@ -939,7 +983,11 @@ export class Service extends EventEmitter {
       try {
         if (this.rehearsalOpening) await (await this.rehearsalOpening).close();
       } finally {
-        await this.queue.catch(() => undefined);
+        await Promise.allSettled([
+          ...this.inFlight,
+          this.sharedWrites,
+          ...this.projectQueues.values(),
+        ]);
         await this.engine.close();
       }
     })();

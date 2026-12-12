@@ -10,6 +10,11 @@ import { cloneJson } from "../rehearsal/validation.js";
 import { discoverRuntimes } from "./config.js";
 import { RuntimeInstance } from "./instance.js";
 import {
+  redactRuntimeText,
+  redactRuntimeValue,
+  runtimeIsolation,
+} from "./privacy.js";
+import {
   checkAborted,
   runtimeError,
   type RuntimeBackend,
@@ -292,6 +297,7 @@ async function javaBlocks(
       tick: after.tick,
       tickBefore: before.tick,
       tickAfter: after.tick,
+      receivedAt: new Date().toISOString(),
       status: matched ? "expected-state-matched" : "unknown-current-block",
       ...(matched ? { typeName: name, states: cloneJson(states) } : {}),
       expectedBlock: predicate,
@@ -353,6 +359,7 @@ export async function createRuntimeBackend(
           sequence = 0,
           baseline = 0;
         let nativeRun: string | undefined;
+        let runtimeSecret = "";
         const emit = async (
           tick: number,
           phase: ProtocolEvent["phase"],
@@ -367,7 +374,14 @@ export async function createRuntimeBackend(
             tick,
             phase,
             type,
-            payload,
+            payload: redactRuntimeValue(
+              {
+                receivedAt: new Date().toISOString(),
+                isolation: runtimeIsolation,
+                ...payload,
+              },
+              runtimeSecret
+            ),
           });
           if (!result.accepted)
             throw runtimeError(
@@ -390,6 +404,7 @@ export async function createRuntimeBackend(
             signal,
             (text) => context.log(text)
           );
+          runtimeSecret = instance.token;
           await context.phase("loading");
           await instance.start(signal);
           await loadArea(
@@ -513,9 +528,12 @@ export async function createRuntimeBackend(
           } else {
             const initialBlocks: JsonValue[] = [];
             for (const pos of scenario.observe)
-              initialBlocks.push(
-                cloneJson(await instance.ipc!.request("get_block", pos, signal))
-              );
+              initialBlocks.push({
+                ...(cloneJson(
+                  await instance.ipc!.request("get_block", pos, signal)
+                ) as JsonObject),
+                receivedAt: new Date().toISOString(),
+              });
             const initialTick = await instance.ipc!.request(
               "get_tick",
               {},
@@ -552,6 +570,7 @@ export async function createRuntimeBackend(
               );
             nativeRun = started.runId;
             const startTick = actualTick(started.startTick);
+            baseline = startTick;
             let result: any;
             do {
               checkAborted(signal);
@@ -587,6 +606,7 @@ export async function createRuntimeBackend(
               );
             for (const sample of result.observations) {
               actualTick(sample.tick);
+              sample.receivedAt = new Date().toISOString();
               if (
                 !Array.isArray(sample.blocks) ||
                 sample.blocks.length !== scenario.observe.length
@@ -672,6 +692,11 @@ export async function createRuntimeBackend(
             ...final,
             cleanup: cloneJson(cleanup),
           });
+        } catch (error: any) {
+          throw runtimeError(
+            error.code ?? "RUNTIME_FAILED",
+            redactRuntimeText(String(error.message ?? error), runtimeSecret)
+          );
         } finally {
           if (instance) {
             if (nativeRun && instance.ipc && !signal.aborted)
