@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { Engine } from "../apps/server/src/engine.js";
+import { Engine, assertProjectFitsEngine } from "../apps/server/src/engine.js";
 import { requiresEntityPermission } from "../apps/server/src/store.js";
 import type { Project } from "../apps/server/src/types.js";
 import {
@@ -181,5 +181,33 @@ test(
       true
     );
     assert.equal((await engine.call("ping")).ok, true);
+  }
+);
+
+test(
+  "project commit depth includes the next request envelope",
+  { timeout: 10_000 },
+  async (t) => {
+    useNativeTestEngine();
+    const engine = new Engine(repositoryRoot);
+    t.after(() => engine.close());
+    for (let depth = 110; depth <= 122; depth++) {
+      const p = project();
+      p.metadata = { value: deep(depth) };
+      let fits = true;
+      try {
+        assertProjectFitsEngine(p);
+      } catch (error) {
+        fits = false;
+        assert.match((error as Error).message, /depth limit/);
+      }
+      if (fits)
+        assert.equal(
+          (await engine.call("ping", p)).ok,
+          true,
+          `accepted commit depth ${depth} must remain requestable`
+        );
+      else await assert.rejects(engine.call("ping", p), /depth limit/);
+    }
   }
 );

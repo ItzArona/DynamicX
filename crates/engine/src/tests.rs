@@ -326,6 +326,26 @@ fn deep_json_failure_retains_id_and_does_not_poison_following_requests() {
 }
 
 #[test]
+fn malformed_correlation_headers_are_bounded_and_never_parse_nested_ids() {
+    assert_eq!(
+        request_id(br#" { "id" : "quote\"slash\\" , "args": ["#),
+        json!("quote\"slash\\")
+    );
+    assert_eq!(request_id(br#"{"id":null}"#), Value::Null);
+    assert_eq!(
+        request_id(br#"{"op":"ping","id":"not-first"}"#),
+        Value::Null
+    );
+    let nested = format!("{{\"id\":{}0{}}}", "[".repeat(100_000), "]".repeat(100_000));
+    assert_eq!(request_id(nested.as_bytes()), Value::Null);
+    let long = format!("{{\"id\":\"{}\"}}", "x".repeat(4096));
+    assert_eq!(request_id(long.as_bytes()), Value::Null);
+    for end in 0..long.len() {
+        let _ = request_id(&long.as_bytes()[..end]);
+    }
+}
+
+#[test]
 fn y_bounds_apply_to_imported_blocks_entities_and_transform_outputs() {
     for y in [-2048, 2047] {
         assert!(model::pos([0, y, 0]).is_ok());

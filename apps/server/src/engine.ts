@@ -51,9 +51,9 @@ function engineJson(value: unknown): string {
 }
 
 export function assertProjectFitsEngine(project: Project): void {
-  // Reserve framing and small-operation arguments, so an edit cannot save a
-  // project that cannot even be validated, exported or edited on the next call.
-  if (Buffer.byteLength(engineJson(project)) > MAX_ENGINE_PROJECT_BYTES)
+  // Include the request envelope's depth and reserve bytes for framing and small
+  // arguments, so a committed project can still be validated on the next call.
+  if (Buffer.byteLength(engineJson({ project })) > MAX_ENGINE_PROJECT_BYTES)
     throw new Error(
       "Project exceeds the 128 MiB engine request budget; split the project before committing"
     );
