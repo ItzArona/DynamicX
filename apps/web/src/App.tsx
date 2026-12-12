@@ -10,7 +10,6 @@ import type {
   Preview,
   ProjectSummary,
   Vec3,
-  LogicRun,
   OnboardingInstallRequest,
   OnboardingStatus,
 } from "./types";
@@ -27,6 +26,7 @@ import { Message } from "./components/Message";
 import { Range } from "./components/Range";
 import { usePresence } from "./components/motion";
 import { OnboardingModal } from "./components/OnboardingModal";
+import { RehearsalPanel } from "./components/RehearsalPanel";
 import {
   cancelOnboardingJob,
   fetchOnboardingStatus,
@@ -166,9 +166,7 @@ export default function App() {
     [compareMode, setCompareMode] = useState<"off" | "overlay" | "side">("off"),
     [opacity, setOpacity] = useState(45),
     [referenceError, setReferenceError] = useState(false);
-  const [playing, setPlaying] = useState(false),
-    [logicRun, setLogicRun] = useState<LogicRun | null>(null),
-    [playLoading, setPlayLoading] = useState(false);
+  const [playing, setPlaying] = useState(false);
   const [onboardingStatus, setOnboardingStatus] =
       useState<OnboardingStatus | null>(null),
     [onboardingOpen, setOnboardingOpen] = useState(false),
@@ -176,7 +174,6 @@ export default function App() {
     [onboardingError, setOnboardingError] = useState("");
   const onboardingAutoChecked = useRef(false),
     prevJobStatus = useRef<string | undefined>(undefined);
-  const playbackRequest = useRef(0);
   const project = preview?.project,
     reference = references.find((r) => r.id === referenceId),
     selectedRange = range || undefined;
@@ -433,10 +430,7 @@ export default function App() {
     setMode("inspect");
   }, [activeId]);
   useEffect(() => {
-    playbackRequest.current++;
     setPlaying(false);
-    setLogicRun(null);
-    setPlayLoading(false);
   }, [activeId, project?.id, project?.updatedAt]);
   useEffect(() => {
     if (!notice) return;
@@ -456,46 +450,8 @@ export default function App() {
       setBusy(false);
     }
   };
-  const togglePlayback = async () => {
-    if (playing) {
-      setPlaying(false);
-      return;
-    }
-    if (!project || playLoading) return;
-    const request = ++playbackRequest.current;
-    setPlayLoading(true);
-    try {
-      if (!logicRun && !isJavaProject) {
-        const hasLogic = project.blocks.some((b) =>
-          /redstone|repeater|command_block|lever|button/.test(b.name)
-        );
-        if (hasLogic && project.blocks.length > 100000)
-          setNotice(
-            "建筑超过逻辑测试上限：仅播放材质与实体动画，请分离电路后测试。"
-          );
-        if (hasLogic && project.blocks.length <= 100000) {
-          const response = await post<{ result: LogicRun }>(
-            "/api/tools/dry_run",
-            {
-              projectId: project.id,
-              ticks: Math.min(
-                100,
-                Math.floor(10000000 / Math.max(1, project.blocks.length))
-              ),
-              inputs: [],
-            }
-          );
-          if (request !== playbackRequest.current) return;
-          setLogicRun(response.result);
-        }
-      }
-      if (request === playbackRequest.current) setPlaying(true);
-    } catch (e) {
-      if (request === playbackRequest.current)
-        setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (request === playbackRequest.current) setPlayLoading(false);
-    }
+  const togglePlayback = () => {
+    if (project) setPlaying((value) => !value);
   };
   const switchProject = (id: string) => {
     void perform(() => loadProject(id));
@@ -775,7 +731,6 @@ export default function App() {
             <Viewport
               ref={viewport}
               playing={playing}
-              logicRun={logicRun}
               preview={preview}
               selected={selected}
               selectionBox={selectedRange}
@@ -874,33 +829,13 @@ export default function App() {
             <button
               className={"playback-button" + (playing ? " active" : "")}
               data-testid="preview-playback"
-              aria-label={
-                playing
-                  ? isJavaProject
-                    ? "暂停预览动画"
-                    : "暂停预览与逻辑回放"
-                  : isJavaProject
-                  ? "播放预览动画"
-                  : "播放预览与逻辑回放"
-              }
-              title={
-                playing
-                  ? isJavaProject
-                    ? "暂停预览动画"
-                    : "暂停预览与逻辑回放"
-                  : isJavaProject
-                  ? "播放材质与实体动画预览（不修改项目）"
-                  : "播放动画及 Bedrock 逻辑子集（不修改项目）"
-              }
+              aria-label={playing ? "暂停预览动画" : "播放预览动画"}
+              title="仅播放材质与实体动画，不启动服务端；真实演练请使用项目侧栏"
               aria-pressed={playing}
-              disabled={!project || playLoading}
-              onClick={() => void togglePlayback()}
+              disabled={!project}
+              onClick={togglePlayback}
             >
-              {playLoading ? (
-                <span className="spinner" />
-              ) : (
-                <Icon name={playing ? "pause" : "play"} size={17} />
-              )}
+              <Icon name={playing ? "pause" : "play"} size={17} />
             </button>
             <span className="tool-divider" />
             <button onClick={() => viewport.current?.view("perspective")}>
@@ -973,14 +908,9 @@ export default function App() {
               {project.entities.length > 2000 ? "（仅预览前 2K）" : ""}
             </span>
           )}
-          {project && (playing || logicRun) && (
-            <span title="实体使用示意模型；轨道运动、速度及流体贴图为视觉预览，不模拟碰撞、动力或流体传播">
-              动画仅供预览
-              {logicRun
-                ? ` · 逻辑${
-                    logicRun.status === "incomplete" ? "有未支持项" : "子集"
-                  }`
-                : ""}
+          {project && playing && (
+            <span title="实体使用示意模型；轨道运动、速度及流体贴图仅为视觉预览，不模拟碰撞、动力或流体传播">
+              动画仅供预览 · 不等于真实演练
             </span>
           )}
         </div>
@@ -1028,6 +958,15 @@ export default function App() {
                 ]}
               />
             </div>
+            {section(
+              "真实服务端演练",
+              <RehearsalPanel
+                key={activeId}
+                project={project?.id === activeId ? project : null}
+              />,
+              undefined,
+              true
+            )}
             {section(
               "位置标记",
               <>

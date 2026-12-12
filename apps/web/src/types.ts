@@ -120,6 +120,79 @@ export interface LogicRun {
   status: string;
   unsupported: string[];
 }
+
+export type RuntimeExecutionStatus =
+  | "queued"
+  | "preparing"
+  | "starting"
+  | "loading"
+  | "running"
+  | "collecting"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+export interface RuntimeTraceEntry {
+  eventSequence?: number;
+  tick: number;
+  runtimeTick?: number;
+  pos?: Vec3;
+  block?: string;
+  states?: unknown;
+  event?: string;
+  command?: string;
+  output?: unknown;
+  message?: unknown;
+  success?: boolean;
+  [key: string]: unknown;
+}
+export interface RuntimeEvent {
+  sequence: number;
+  tick: number;
+  phase: string;
+  type: string;
+  payload: unknown;
+}
+export interface RuntimeRun {
+  runId: string;
+  projectId: string;
+  status: RuntimeExecutionStatus;
+  executionStatus: RuntimeExecutionStatus;
+  fidelity: "runtime";
+  authoritative: false;
+  ticks: number;
+  sourceRevision?: string;
+  observedTicks?: number;
+  verdict?: "not-evaluated" | "inconclusive";
+  trace: RuntimeTraceEntry[];
+  commands: RuntimeTraceEntry[];
+  events: RuntimeEvent[];
+  nextAfterSequence: number | null;
+  hasMore: boolean;
+  logs: {
+    offset?: number;
+    entries: { at: string; text: string }[];
+    nextOffset: number | null;
+    hasMore: boolean;
+    truncated: boolean;
+  };
+  traceTruncated?: boolean;
+  warnings?: string[];
+  error?: string;
+  blockObservation?: Record<string, unknown>;
+  observationCompleteness?: {
+    status: "pending" | "complete" | "incomplete";
+    scope: string;
+    reasons: string[];
+  };
+  engineProvenance?: {
+    kind: string;
+    gameVersion: string;
+    runtime: { name: string; version: string; sha256: string };
+    loader?: { name: string; version: string; sha256: string } | null;
+    observer?: { name: string; version: string; sha256: string };
+  };
+}
 export interface BlockDefinition {
   animations?: Record<string, TextureAnimation>;
   name: string;
