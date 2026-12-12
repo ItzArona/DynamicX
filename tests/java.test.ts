@@ -165,7 +165,7 @@ async function fixture() {
     root,
     s,
     close: async () => {
-      s.close();
+      await s.close();
       await rm(root, {
         recursive: true,
         force: true,
