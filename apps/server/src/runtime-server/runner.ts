@@ -9,6 +9,7 @@ import type {
 import { cloneJson } from "../rehearsal/validation.js";
 import { discoverRuntimes } from "./config.js";
 import { RuntimeInstance } from "./instance.js";
+import { writeRuntimeEvidence } from "./evidence.js";
 import {
   redactRuntimeText,
   redactRuntimeValue,
@@ -49,7 +50,7 @@ function position(value: unknown): Vec3 {
     integer(value[2], -30000000, 30000000, "z"),
   ];
 }
-function plan(context: RunnerContext, project: Project) {
+export function planRuntimeScenario(context: RunnerContext, project: Project) {
   if (context.input.candidateOperations.length)
     throw runtimeError(
       "CANDIDATE_OPERATIONS_UNSUPPORTED",
@@ -167,6 +168,34 @@ function plan(context: RunnerContext, project: Project) {
     const [x, y, z] = position(raw);
     return { dimension: 0, x, y, z };
   });
+  const java = context.profile.kind === "java";
+  for (const item of commands)
+    if (
+      !item.command.trim() ||
+      Buffer.byteLength(item.command, "utf8") > (java ? 32767 : 4096)
+    )
+      throw runtimeError(
+        "SCENARIO_LIMIT",
+        `Commands exceed the runtime UTF-8 byte limit (${java ? 32767 : 4096})`
+      );
+  if (
+    !java &&
+    Buffer.byteLength(
+      JSON.stringify({
+        id: "0".repeat(36),
+        op: "begin_run",
+        ticks,
+        commands,
+        observe,
+      }) + "\n",
+      "utf8"
+    ) >
+      64 * 1024
+  )
+    throw runtimeError(
+      "SCENARIO_LIMIT",
+      "Native begin_run exceeds its 64 KiB request budget; split the scenario"
+    );
   return { ticks, timeoutMs, commands, observe };
 }
 function actualTick(value: unknown): number {
@@ -344,7 +373,7 @@ export async function createRuntimeBackend(
             "INVALID_PROJECT",
             "Runtime requires a complete project snapshot"
           );
-        const scenario = plan(context, project);
+        const scenario = planRuntimeScenario(context, project);
         if (!options.prepareWorld)
           throw runtimeError(
             "WORLD_PREPARER_MISSING",
@@ -360,7 +389,7 @@ export async function createRuntimeBackend(
           baseline = 0;
         let nativeRun: string | undefined;
         let runtimeSecret = "";
-        const emit = async (
+        const record = async (
           tick: number,
           phase: ProtocolEvent["phase"],
           type: ProtocolEvent["type"],
@@ -389,6 +418,19 @@ export async function createRuntimeBackend(
               "Actual runtime evidence exceeded recording budget"
             );
         };
+        const emit = (
+          tick: number,
+          phase: ProtocolEvent["phase"],
+          type: ProtocolEvent["type"],
+          payload: JsonObject
+        ) =>
+          writeRuntimeEvidence(
+            record,
+            tick,
+            phase,
+            type,
+            redactRuntimeValue(payload, runtimeSecret)
+          );
         const preparation: JsonValue[] = [];
         try {
           const exportProject = structuredClone(project);
@@ -587,8 +629,10 @@ export async function createRuntimeBackend(
               );
               if (result.status === "failed" || result.status === "cancelled")
                 throw runtimeError(
-                  "RUNTIME_SCENARIO_FAILED",
-                  String(result.error ?? result.status)
+                  typeof result.errorCode === "string"
+                    ? result.errorCode
+                    : "RUNTIME_SCENARIO_FAILED",
+                  String(result.errorCode ?? result.error ?? result.status)
                 );
               if (result.status !== "completed")
                 await delay(50, undefined, { signal });
