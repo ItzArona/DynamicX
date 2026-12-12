@@ -53,6 +53,7 @@ constexpr size_t kMaxQueuedRequests = 32;
 constexpr size_t kMaxCommands = 256;
 constexpr size_t kMaxPoints = 64;
 constexpr uint32_t kMaxTicks = 1200;
+constexpr uint64_t kMaxSafeInteger = (uint64_t{1} << 53) - 1;
 constexpr int kPollMs = 25;
 constexpr int kDispatchMs = 5000;
 constexpr char const* kPluginName = "DynamicXBedrockRehearsal";
@@ -384,6 +385,7 @@ void processRun(ServerDispatchState& state, Level& level) {
     if (!state.run || state.run->status != "running") return;
     auto& run = *state.run;
     uint64_t const tick = level.getCurrentTick().tickID;
+    if (tick > kMaxSafeInteger) { run.status = "failed"; run.errorCode = "UNSAFE_TICK_RANGE"; return; }
     run.endTick = tick;
     if (!ownsRuntime(state)) { run.status = "cancelled"; run.errorCode = "OWNERSHIP_LOST"; return; }
     if (Clock::now() >= run.deadline) { run.status = "failed"; run.errorCode = "RUN_EXPIRED"; return; }
@@ -426,7 +428,7 @@ std::string handleGameRequest(std::string const& line, ServerDispatchState& stat
     std::string_view const op(req["op"].GetString(), req["op"].GetStringLength());
     auto& alloc = req.GetAllocator();
     rapidjson::Value result(rapidjson::kObjectType);
-    if (level.getCurrentTick().tickID > 9007199254739791ull) return errorResponse(id, "UNSAFE_TICK_RANGE", "Tick counter cannot be represented losslessly as JSON safe integers.");
+    if (level.getCurrentTick().tickID > kMaxSafeInteger - kMaxTicks) return errorResponse(id, "UNSAFE_TICK_RANGE", "Tick counter cannot be represented losslessly as JSON safe integers.");
     if (op == "get_spawn" || op == "get_tick") {
         result.AddMember("tick", level.getCurrentTick().tickID, alloc);
         result.AddMember("tickPhase", "before_server_level_subtick", alloc);
@@ -630,6 +632,7 @@ bool IpcServer::startIfConfigured(ll::io::Logger& logger) {
         [state](ll::event::ExecutedCommandEvent& event) {
             if (!state->active || !state->executionEnabled) return;
             std::lock_guard lock(state->mutex);
+            if (!state->active || state->originReady.load()) return;
             auto const& context = event.commandContext();
             if (!state->commandOrigin && context.mOrigin
                 && context.mOrigin->getOriginType() == CommandOriginType::DedicatedServer
