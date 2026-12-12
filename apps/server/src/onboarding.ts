@@ -1,13 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
+import { spawn, type ChildProcess } from "node:child_process";
 import {
   createWriteStream,
   existsSync,
+  lstatSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
 } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile, copyFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile, copyFile } from "node:fs/promises";
 import http from "node:http";
+import https from "node:https";
+import { isIP } from "node:net";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tls from "node:tls";
 import yauzl from "yauzl";
@@ -19,7 +27,8 @@ import {
   targetInfo,
 } from "./types.js";
 
-export const DEFAULT_PROXY_URL = "http://127.0.0.1:7890";
+// Empty means direct; environment proxy selection is performed for each URL.
+export const DEFAULT_PROXY_URL = "";
 export const DEFAULT_JAVA_VERSION = "1.21.1" as const;
 const BEDROCK_LL_PLUGIN_NAME = "DynamicXBedrockRehearsal";
 const BEDROCK_LL_PLUGIN_DLL = "DynamicXBedrockRehearsal.dll";
@@ -71,6 +80,8 @@ export interface OnboardingStatus {
   needsOnboarding: boolean;
   recommendedJavaVersion: string;
   availableJavaVersions: string[];
+  availableBedrockVersions: string[];
+  defaultBedrockVersion: string;
   defaultJavaVersion: typeof DEFAULT_JAVA_VERSION;
   defaultSource: OnboardingSource;
   proxy: string;
@@ -96,6 +107,9 @@ export interface OnboardingStatus {
   servers: {
     java: OnboardingComponentStatus & {
       ready: boolean;
+      installed: boolean;
+      launchReady: boolean;
+      runtimeReady: boolean;
       id: string;
       version: string | null;
       loader: string;
@@ -152,13 +166,13 @@ export interface DownloadResult {
 export interface OnboardingTransport {
   fetchJson(
     url: string,
-    options: { proxy: string; signal?: AbortSignal; timeoutMs?: number }
+    options: { proxy?: string; signal?: AbortSignal; timeoutMs?: number }
   ): Promise<any>;
   downloadFile(
     url: string,
     destPath: string,
     options: {
-      proxy: string;
+      proxy?: string;
       signal?: AbortSignal;
       timeoutMs?: number;
       onProgress?: (downloaded: number, total: number) => void;
@@ -193,209 +207,335 @@ function rewriteForBmclapi(url: string): string {
     );
 }
 
-function openProxiedStream(
-  targetUrl: string,
-  proxyUrl: string,
-  signal?: AbortSignal,
-  timeoutMs = 60000,
-  redirects = 0
-): Promise<{
-  statusCode: number;
-  headers: http.IncomingHttpHeaders;
-  stream: http.IncomingMessage;
-}> {
-  if (redirects > 10)
-    return Promise.reject(new Error("Too many redirects while downloading"));
-  if (signal?.aborted) return Promise.reject(new Error("Download cancelled"));
+function checkCancelled(signal?: AbortSignal) {
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new Error("Download cancelled");
+  }
+}
 
-  const target = new URL(targetUrl);
-  const proxy = new URL(proxyUrl);
-  const proxyHost = proxy.hostname;
-  const proxyPort = Number(
-    proxy.port || (proxy.protocol === "https:" ? 443 : 80)
-  );
-
-  return new Promise((resolvePromise, rejectPromise) => {
-    let settled = false;
-    const done = (
-      err?: unknown,
-      value?: {
-        statusCode: number;
-        headers: http.IncomingHttpHeaders;
-        stream: http.IncomingMessage;
-      }
-    ) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      if (err) rejectPromise(err);
-      else resolvePromise(value!);
-    };
-
-    let activeReq: http.ClientRequest | undefined;
-    const onAbort = () => {
-      activeReq?.destroy(new Error("Download cancelled"));
-      done(new Error("Download cancelled"));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => {
-      activeReq?.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
-      done(new Error(`Request timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-
-    const handleResponse = (res: http.IncomingMessage) => {
-      const code = res.statusCode || 0;
-      if ([301, 302, 303, 307, 308].includes(code) && res.headers.location) {
-        const nextUrl = new URL(res.headers.location, target).toString();
-        res.resume();
-        if (timer) clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
-        settled = true;
-        openProxiedStream(
-          nextUrl,
-          proxyUrl,
-          signal,
-          timeoutMs,
-          redirects + 1
-        ).then(resolvePromise, rejectPromise);
-        return;
-      }
-      if (code < 200 || code >= 300) {
-        res.resume();
-        done(new Error(`HTTP ${code} from ${target.host}${target.pathname}`));
-        return;
-      }
-      done(undefined, { statusCode: code, headers: res.headers, stream: res });
-    };
-
-    if (target.protocol === "http:") {
-      activeReq = http.request(
-        {
-          host: proxyHost,
-          port: proxyPort,
-          method: "GET",
-          path: target.toString(),
-          headers: {
-            Host: target.host,
-            "User-Agent": "DynamicX-Onboarding/0.1",
-            Accept: "*/*",
-          },
-        },
-        handleResponse
-      );
-      activeReq.on("error", (err) => done(err));
-      activeReq.end();
-      return;
-    }
-
-    const targetPort = Number(target.port || 443);
-    const connectReq = http.request({
-      host: proxyHost,
-      port: proxyPort,
-      method: "CONNECT",
-      path: `${target.hostname}:${targetPort}`,
-      headers: {
-        Host: `${target.hostname}:${targetPort}`,
-        "User-Agent": "DynamicX-Onboarding/0.1",
-      },
-    });
-    activeReq = connectReq;
-    connectReq.on("error", (err) => done(err));
-    connectReq.on("connect", (proxyRes, socket) => {
-      if (proxyRes.statusCode !== 200) {
-        socket.destroy();
-        done(
-          new Error(`Proxy CONNECT failed with HTTP ${proxyRes.statusCode}`)
-        );
-        return;
-      }
-      const tlsSocket = tls.connect({
-        socket,
-        servername: target.hostname,
-      });
-      const req = http.request(
-        {
-          createConnection: () => tlsSocket,
-          host: target.hostname,
-          port: targetPort,
-          method: "GET",
-          path: target.pathname + target.search,
-          headers: {
-            Host: target.host,
-            "User-Agent": "DynamicX-Onboarding/0.1",
-            Accept: "*/*",
-            Connection: "close",
-          },
-        },
-        handleResponse
-      );
-      activeReq = req;
-      req.on("error", (err) => done(err));
-      req.end();
-    });
-    connectReq.end();
+function bypassesProxy(target: URL, noProxy: string): boolean {
+  const hostname = target.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const port = target.port || (target.protocol === "https:" ? "443" : "80");
+  return noProxy.split(/[\s,]+/).some((entry) => {
+    if (!entry) return false;
+    if (entry === "*") return true;
+    let host = entry.toLowerCase();
+    let requiredPort = "";
+    const match = host.match(/^(\[[^\]]+\]|[^:]+):(\d+)$/);
+    if (match) [, host, requiredPort] = match;
+    if (requiredPort && requiredPort !== port) return false;
+    host = host.replace(/^\[|\]$/g, "").replace(/^\*?\./, "");
+    return hostname === host || hostname.endsWith(`.${host}`);
   });
+}
+
+export function resolveOnboardingProxy(
+  targetUrl: string,
+  override?: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const target = new URL(targetUrl);
+  if (!["http:", "https:"].includes(target.protocol)) {
+    throw new Error(`Unsupported download protocol: ${target.protocol}`);
+  }
+  // An explicit override (including an empty one) is intentional, not a default.
+  if (override !== undefined) return override.trim();
+  if (env.DYNAMICX_PROXY_URL !== undefined)
+    return env.DYNAMICX_PROXY_URL.trim();
+  if (bypassesProxy(target, env.no_proxy || env.NO_PROXY || "")) return "";
+  const protocolProxy =
+    target.protocol === "https:"
+      ? env.https_proxy || env.HTTPS_PROXY
+      : env.http_proxy || env.HTTP_PROXY;
+  return (protocolProxy || env.all_proxy || env.ALL_PROXY || "").trim();
+}
+
+function displayProxy(value: string): string {
+  if (!value) return "direct";
+  try {
+    const url = new URL(value);
+    url.username = "";
+    url.password = "";
+    return url.toString();
+  } catch {
+    return "configured proxy (invalid URL)";
+  }
+}
+
+function transferScope(signal: AbortSignal | undefined, timeoutMs: number) {
+  const controller = new AbortController();
+  const abort = () => controller.abort(new Error("Download cancelled"));
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    dispose() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    },
+  };
+}
+
+function requestStream(
+  target: URL,
+  proxyValue: string,
+  signal: AbortSignal
+): Promise<http.IncomingMessage> {
+  checkCancelled(signal);
+  return new Promise((ok, bad) => {
+    let response: http.IncomingMessage | undefined;
+    let activeRequest: http.ClientRequest | undefined;
+    let tunnel: tls.TLSSocket | undefined;
+    let tunnelAgent: https.Agent | undefined;
+    const cleanup = () => {
+      signal.removeEventListener("abort", abort);
+      tunnelAgent?.destroy();
+      tunnel?.destroy();
+    };
+    const fail = (error: Error) => {
+      activeRequest?.destroy(error);
+      response?.destroy(error);
+      cleanup();
+      bad(error);
+    };
+    const abort = () =>
+      fail(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error("Download cancelled")
+      );
+    const receive = (res: http.IncomingMessage) => {
+      response = res;
+      // A response can fail between receipt of headers and attachment of pipeline.
+      res.on("error", () => {});
+      res.once("close", cleanup);
+      if (signal.aborted) abort();
+      else ok(res);
+    };
+    const headers: http.OutgoingHttpHeaders = {
+      Host: target.host,
+      "User-Agent": "DynamicX-Onboarding/0.1",
+      Accept: "*/*",
+      Connection: "close",
+    };
+    if (target.username || target.password) {
+      headers.Authorization = `Basic ${Buffer.from(
+        `${decodeURIComponent(target.username)}:${decodeURIComponent(
+          target.password
+        )}`
+      ).toString("base64")}`;
+    }
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      if (!proxyValue) {
+        activeRequest = (target.protocol === "https:" ? https : http).request(
+          target,
+          { headers, agent: false },
+          receive
+        );
+      } else {
+        const proxy = new URL(proxyValue);
+        if (!["http:", "https:"].includes(proxy.protocol)) {
+          throw new Error(
+            `Unsupported proxy protocol: ${proxy.protocol}; use an HTTP(S) proxy`
+          );
+        }
+        const proxyClient = proxy.protocol === "https:" ? https : http;
+        const proxyHeaders: http.OutgoingHttpHeaders = {};
+        if (proxy.username || proxy.password) {
+          proxyHeaders["Proxy-Authorization"] = `Basic ${Buffer.from(
+            `${decodeURIComponent(proxy.username)}:${decodeURIComponent(
+              proxy.password
+            )}`
+          ).toString("base64")}`;
+        }
+        const proxyHostname = proxy.hostname.replace(/^\[|\]$/g, "");
+        const endpoint = {
+          hostname: proxyHostname,
+          port: proxy.port || (proxy.protocol === "https:" ? 443 : 80),
+          // HTTPS must verify the proxy, not infer SNI from the origin Host header.
+          servername: isIP(proxyHostname) ? "" : proxyHostname,
+          agent: false as const,
+        };
+        if (target.protocol === "http:") {
+          const absoluteTarget = new URL(target);
+          absoluteTarget.username = "";
+          absoluteTarget.password = "";
+          absoluteTarget.hash = "";
+          activeRequest = proxyClient.request(
+            {
+              ...endpoint,
+              method: "GET",
+              path: absoluteTarget.toString(),
+              headers: { ...headers, ...proxyHeaders },
+            },
+            receive
+          );
+        } else {
+          const authority = `${target.hostname}:${target.port || 443}`;
+          activeRequest = proxyClient.request({
+            ...endpoint,
+            method: "CONNECT",
+            path: authority,
+            headers: { ...proxyHeaders, Host: authority },
+          });
+          activeRequest.once("connect", (res, socket, head) => {
+            socket.on("error", fail);
+            if (signal.aborted || res.statusCode !== 200) {
+              socket.destroy();
+              fail(
+                signal.aborted
+                  ? new Error("Download cancelled")
+                  : new Error(
+                      `Proxy CONNECT failed with HTTP ${res.statusCode}`
+                    )
+              );
+              return;
+            }
+            if (head.length) socket.unshift(head);
+            const hostname = target.hostname.replace(/^\[|\]$/g, "");
+            tunnel = tls.connect({
+              socket,
+              host: hostname,
+              servername: isIP(hostname) ? undefined : hostname,
+            });
+            tunnel.on("error", fail);
+            tunnelAgent = new https.Agent({ keepAlive: false });
+            tunnelAgent.createConnection = () => tunnel!;
+            activeRequest = https.request(
+              target,
+              {
+                headers,
+                agent: tunnelAgent,
+              },
+              receive
+            );
+            activeRequest.on("error", fail);
+            activeRequest.end();
+          });
+          activeRequest.once("response", (res) => {
+            res.resume();
+            fail(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode}`));
+          });
+        }
+      }
+      activeRequest.on("error", fail);
+      activeRequest.end();
+      if (signal.aborted) abort();
+    } catch (error) {
+      fail(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+async function openDownloadStream(
+  url: string,
+  proxy: string | undefined,
+  signal: AbortSignal
+): Promise<http.IncomingMessage> {
+  let target = new URL(url);
+  for (let redirects = 0; redirects <= 10; redirects++) {
+    checkCancelled(signal);
+    const res = await requestStream(
+      target,
+      resolveOnboardingProxy(target.toString(), proxy),
+      signal
+    );
+    const code = res.statusCode || 0;
+    if ([301, 302, 303, 307, 308].includes(code) && res.headers.location) {
+      res.destroy();
+      // Parse outside the response event callback so malformed Location rejects.
+      target = new URL(res.headers.location, target);
+      continue;
+    }
+    if (code < 200 || code >= 300) {
+      res.destroy();
+      throw new Error(`HTTP ${code} from ${target.host}${target.pathname}`);
+    }
+    return res;
+  }
+  throw new Error("Too many redirects while downloading");
 }
 
 export const defaultOnboardingTransport: OnboardingTransport = {
   async fetchJson(url, { proxy, signal, timeoutMs = 30000 }) {
-    const { stream } = await openProxiedStream(url, proxy, signal, timeoutMs);
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for await (const chunk of stream) {
-      if (signal?.aborted) throw new Error("Download cancelled");
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buf.length;
-      if (total > 32 * 1024 * 1024)
-        throw new Error("JSON response exceeded 32 MiB limit");
-      chunks.push(buf);
+    const scope = transferScope(signal, timeoutMs);
+    let stream: http.IncomingMessage | undefined;
+    try {
+      stream = await openDownloadStream(url, proxy, scope.signal);
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for await (const chunk of stream) {
+        checkCancelled(scope.signal);
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += buf.length;
+        if (total > 32 * 1024 * 1024)
+          throw new Error("JSON response exceeded 32 MiB limit");
+        chunks.push(buf);
+      }
+      checkCancelled(scope.signal);
+      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } finally {
+      stream?.destroy();
+      scope.dispose();
     }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   },
   async downloadFile(
     url,
     destPath,
     { proxy, signal, timeoutMs = 180000, onProgress }
   ) {
-    await mkdir(dirname(destPath), { recursive: true });
+    const scope = transferScope(signal, timeoutMs);
     const tmpPath = `${destPath}.${randomUUID()}.tmp`;
-    const { headers, stream } = await openProxiedStream(
-      url,
-      proxy,
-      signal,
-      timeoutMs
-    );
-    const total = Number(headers["content-length"] || 0);
-    const sha1 = createHash("sha1");
-    const sha256 = createHash("sha256");
-    let bytes = 0;
-    const out = createWriteStream(tmpPath);
+    let stream: http.IncomingMessage | undefined;
     try {
-      for await (const chunk of stream) {
-        if (signal?.aborted) throw new Error("Download cancelled");
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        bytes += buf.length;
-        sha1.update(buf);
-        sha256.update(buf);
-        if (!out.write(buf)) {
-          await new Promise<void>((res, rej) => {
-            out.once("drain", res);
-            out.once("error", rej);
-          });
-        }
-        onProgress?.(bytes, total);
-      }
-      await new Promise<void>((res, rej) => {
-        out.end(() => res());
-        out.once("error", rej);
+      checkCancelled(scope.signal);
+      await mkdir(dirname(destPath), { recursive: true });
+      stream = await openDownloadStream(url, proxy, scope.signal);
+      const total = Number(stream.headers["content-length"] || 0);
+      const sha1 = createHash("sha1");
+      const sha256 = createHash("sha256");
+      let bytes = 0;
+      const meter = new Transform({
+        transform(chunk, _encoding, callback) {
+          try {
+            checkCancelled(scope.signal);
+            bytes += chunk.length;
+            sha1.update(chunk);
+            sha256.update(chunk);
+            onProgress?.(bytes, total);
+            checkCancelled(scope.signal);
+            callback(null, chunk);
+          } catch (error) {
+            callback(error as Error);
+          }
+        },
       });
-      await rename(tmpPath, destPath);
+      // pipeline observes file errors even before the first write or backpressure.
+      await pipeline(
+        stream,
+        meter,
+        createWriteStream(tmpPath, { flags: "wx" }),
+        {
+          signal: scope.signal,
+        }
+      );
+      checkCancelled(scope.signal);
+      // No async gap between the final cancellation check and publication.
+      renameSync(tmpPath, destPath);
       return { bytes, sha1: sha1.digest("hex"), sha256: sha256.digest("hex") };
     } catch (error) {
-      out.destroy();
       await rm(tmpPath, { force: true }).catch(() => {});
+      if (scope.signal.aborted) checkCancelled(scope.signal);
       throw error;
+    } finally {
+      stream?.destroy();
+      scope.dispose();
     }
   },
 };
@@ -480,10 +620,9 @@ async function extractJavaClientJar(
                     rej(openErr || new Error("Failed to read JAR entry"));
                     return;
                   }
-                  pipeline(
-                    stream,
-                    createWriteStream(target, { flags: "wx" })
-                  ).then(res, rej);
+                  pipeline(stream, createWriteStream(target, { flags: "wx" }), {
+                    signal,
+                  }).then(res, rej);
                 });
               });
               zip.readEntry();
@@ -496,9 +635,12 @@ async function extractJavaClientJar(
     if (!existsSync(join(staging, "version.json"))) {
       throw new Error("Downloaded client JAR is missing version.json");
     }
+    checkCancelled(signal);
     await mkdir(dirname(destDir), { recursive: true });
+    checkCancelled(signal);
     await rm(destDir, { recursive: true, force: true });
-    await rename(staging, destDir);
+    checkCancelled(signal);
+    renameSync(staging, destDir);
     return count;
   } catch (error) {
     await rm(staging, { recursive: true, force: true }).catch(() => {});
@@ -515,6 +657,240 @@ function readJsonSafe(filePath: string): any | null {
   }
 }
 
+const ONBOARDING_OWNER = ".dynamicx-onboarding.json";
+
+function pathPresent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function assertNoLinks(path: string) {
+  let current = resolve(path);
+  while (true) {
+    if (pathPresent(current) && lstatSync(current).isSymbolicLink()) {
+      throw new Error(`Refusing linked onboarding directory: ${current}`);
+    }
+    const parent = dirname(current);
+    if (parent === current) return;
+    current = parent;
+  }
+}
+
+function assertOwnedServer(dir: string, jobId: string) {
+  assertNoLinks(join(dir, ONBOARDING_OWNER));
+  const owner = readJsonSafe(join(dir, ONBOARDING_OWNER));
+  if (owner?.managedBy !== "dynamicx-onboarding" || owner.jobId !== jobId) {
+    throw new Error("Installer directory is not owned by this onboarding job");
+  }
+}
+
+function javaLayout(
+  dir: string,
+  loader: string,
+  loaderVersion: string,
+  version: string
+) {
+  try {
+    assertNoLinks(dir);
+    assertNoLinks(join(dir, "libraries"));
+    assertNoLinks(join(dir, "eula.txt"));
+    const libraryVersion =
+      loader === "neoforge" ? loaderVersion : `${version}-${loaderVersion}`;
+    if (!/^[a-zA-Z0-9.+_-]+$/.test(libraryVersion)) return null;
+    const argsFile = join(
+      "libraries",
+      "net",
+      loader === "neoforge" ? "neoforged" : "minecraftforge",
+      loader,
+      libraryVersion,
+      process.platform === "win32" ? "win_args.txt" : "unix_args.txt"
+    );
+    const script = process.platform === "win32" ? "run.bat" : "run.sh";
+    const inside = (file: string) => {
+      const path = join(dir, file);
+      assertNoLinks(path);
+      const canonical = realpathSync(path);
+      return (
+        canonical.startsWith(realpathSync(dir) + sep) &&
+        statSync(path).isFile() &&
+        statSync(path).size > 0
+      );
+    };
+    if (!inside(script) || !inside(argsFile) || !inside("user_jvm_args.txt"))
+      return null;
+    let budget = 20000;
+    const hasLibrary = (folder: string, depth = 0): boolean => {
+      if (depth > 16) return false;
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        if (--budget < 0) return false;
+        if (entry.isSymbolicLink()) continue;
+        const path = join(folder, entry.name);
+        if (entry.isDirectory() && hasLibrary(path, depth + 1)) return true;
+        if (
+          entry.isFile() &&
+          /\.jar$/i.test(entry.name) &&
+          statSync(path).size > 0
+        )
+          return true;
+      }
+      return false;
+    };
+    return hasLibrary(join(dir, "libraries"))
+      ? { argsFile: argsFile.split(sep).join("/"), script }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function validateInstaller(path: string, signal: AbortSignal) {
+  checkCancelled(signal);
+  await new Promise<void>((ok, bad) => {
+    yauzl.open(
+      path,
+      { lazyEntries: true, strictFileNames: true },
+      (error, zip) => {
+        if (error || !zip)
+          return bad(error || new Error("Invalid installer JAR"));
+        let found = false;
+        zip.on("error", bad);
+        zip.on("entry", (entry) => {
+          if (entry.fileName === "META-INF/MANIFEST.MF") found = true;
+          zip.readEntry();
+        });
+        zip.on("end", () =>
+          found
+            ? ok()
+            : bad(new Error("Installer JAR is missing META-INF/MANIFEST.MF"))
+        );
+        zip.readEntry();
+      }
+    );
+  });
+  checkCancelled(signal);
+}
+
+async function stopInstallerTree(child: ChildProcess) {
+  const pid = child.pid;
+  if (
+    !pid ||
+    pid === process.pid ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  )
+    return;
+  if (process.platform === "win32") {
+    // Scope termination to the exact process we spawned and its descendants.
+    await new Promise<void>((ok, bad) => {
+      const killer = spawn("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      killer.once("error", bad);
+      killer.once("close", (code) => {
+        if (
+          code !== 0 &&
+          child.exitCode === null &&
+          child.signalCode === null
+        ) {
+          child.kill("SIGKILL");
+        }
+        ok();
+      });
+    });
+  } else {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  }
+}
+
+async function executeInstaller(options: {
+  command: string;
+  prefixArgs: string[];
+  cwd: string;
+  installerName: string;
+  jobId: string;
+  signal: AbortSignal;
+  timeoutMs: number;
+  onLog: (line: string) => void;
+}) {
+  const {
+    command,
+    prefixArgs,
+    cwd,
+    installerName,
+    jobId,
+    signal,
+    timeoutMs,
+    onLog,
+  } = options;
+  checkCancelled(signal);
+  assertOwnedServer(cwd, jobId);
+  const child = spawn(
+    command,
+    [...prefixArgs, "-jar", installerName, "--installServer"],
+    {
+      cwd,
+      shell: false,
+      windowsHide: true,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    }
+  );
+  let failure: Error | undefined;
+  let stopping: Promise<void> | undefined;
+  const stop = (error: Error) => {
+    failure ||= error;
+    stopping ||= stopInstallerTree(child);
+    // The close handler awaits this promise; prevent an interim unhandled rejection.
+    void stopping.catch(() => {});
+  };
+  const onAbort = () => stop(new Error("Java installation cancelled"));
+  signal.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(
+    () => stop(new Error(`Java installer timed out after ${timeoutMs}ms`)),
+    timeoutMs
+  );
+  const log = (chunk: Buffer) => {
+    for (const line of chunk.toString("utf8").slice(0, 8192).split(/\r?\n/)) {
+      if (line.trim()) onLog(line.slice(0, 1000));
+    }
+  };
+  child.stdout?.on("data", log);
+  child.stderr?.on("data", log);
+  try {
+    const code = await new Promise<number | null>((ok, bad) => {
+      child.once("error", bad);
+      child.once("close", ok);
+      if (signal.aborted) onAbort();
+    });
+    if (stopping) await stopping;
+    if (failure) throw failure;
+    checkCancelled(signal);
+    if (code !== 0) throw new Error(`Java installer exited with code ${code}`);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+    if (stopping) await stopping;
+  }
+}
+
+function readFileSafe(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
 export class OnboardingManager {
   private activeJob: OnboardingJob | null = null;
   private lastJob: OnboardingJob | null = null;
@@ -526,17 +902,29 @@ export class OnboardingManager {
     private root: string,
     private resources: Resources,
     private onEvent: (event: { type: string; [key: string]: unknown }) => void,
-    options: { transport?: OnboardingTransport; proxy?: string } = {}
+    private options: {
+      transport?: OnboardingTransport;
+      proxy?: string;
+      javaCommand?: string;
+      javaArgs?: string[];
+      installerTimeoutMs?: number;
+    } = {}
   ) {
     this.transport = options.transport || defaultOnboardingTransport;
-    this.proxyOverride = options.proxy;
   }
-  private proxyOverride?: string;
 
   get proxy(): string {
-    return (
-      this.proxyOverride || process.env.DYNAMICX_PROXY_URL || DEFAULT_PROXY_URL
+    return displayProxy(
+      resolveOnboardingProxy(
+        "https://piston-meta.mojang.com",
+        this.options.proxy
+      )
     );
+  }
+
+  private get transportProxy(): string | undefined {
+    // Leave undefined so redirects re-evaluate protocol-specific env and NO_PROXY.
+    return this.options.proxy ?? process.env.DYNAMICX_PROXY_URL;
   }
 
   get resRoot(): string {
@@ -583,51 +971,66 @@ export class OnboardingManager {
       { id: "neoforge-1.21.1", version: "1.21.1", loader: "neoforge" },
       { id: "forge-1.20.1", version: "1.20.1", loader: "forge" },
     ];
-    for (const c of candidates) {
-      const dir = join(serversDir, c.id);
-      const manifest = readJsonSafe(join(dir, "dynamicx-server.json"));
-      const hasFiles =
-        existsSync(dir) &&
-        (existsSync(join(dir, "dynamicx-server.json")) ||
-          readdirSync(dir).some((name) => /\.jar$/i.test(name)));
-      if (hasFiles) {
-        const pluginsInstalled = Boolean(
-          manifest?.pluginsInstalled ||
-            existsSync(join(dir, "mods", "dynamicx-rehearsal.json"))
+    const statuses = candidates
+      .filter((c) => pathPresent(join(serversDir, c.id)))
+      .map((c) => {
+        const dir = join(serversDir, c.id);
+        const manifest = readJsonSafe(join(dir, "dynamicx-server.json"));
+        const layout = javaLayout(
+          dir,
+          c.loader,
+          manifest?.loaderVersion || "",
+          c.version
         );
-        const ver = manifest?.version || c.version;
-        const loader = manifest?.loader || c.loader;
+        const installed = Boolean(
+          layout &&
+            manifest?.installed &&
+            manifest?.managedBy === "dynamicx-onboarding"
+        );
+        const launchReady =
+          installed &&
+          manifest?.launch?.cwd === "." &&
+          typeof manifest?.launch?.command === "string" &&
+          Array.isArray(manifest?.launch?.args) &&
+          manifest.launch.args.includes(`@${layout!.argsFile}`) &&
+          readFileSafe(join(dir, "eula.txt")) === "eula=true\n";
         return {
-          state: "ready" as const,
-          label: `Java ${loader} ${ver}`,
-          detail: pluginsInstalled
-            ? "Server & rehearsal plugin ready"
-            : "Server provisioned in .dynamicx-res",
-          versions: [ver],
+          state: (launchReady ? "ready" : "partial") as OnboardingItemState,
+          label: `Java ${c.loader} ${c.version}`,
+          detail: launchReady
+            ? "Installer completed; launch files and libraries verified. Server has not been started; Java rehearsal plugin is not installed."
+            : "Incomplete or unmanaged installation; installer JAR / JSON markers alone are not ready.",
+          versions: [c.version],
           path: dir,
-          ready: true,
+          ready: launchReady,
+          installed,
+          launchReady,
+          runtimeReady: false,
           id: c.id,
-          version: ver,
-          loader,
-          pluginsReady: pluginsInstalled,
-          pluginsInstalled,
+          version: c.version,
+          loader: c.loader,
+          pluginsReady: false,
+          pluginsInstalled: false,
           legacyDetected: false,
         };
-      }
-    }
+      });
+    if (statuses.length) return statuses.find((s) => s.ready) || statuses[0];
     const legacyDir = join(this.root, ".local", "runtimes", "java");
     const legacyDetected = existsSync(legacyDir);
     return {
       state: (legacyDetected ? "partial" : "missing") as OnboardingItemState,
       label: "Java NeoForge / Forge",
       detail: legacyDetected
-        ? "Detected legacy .local/runtimes/java"
-        : "Not provisioned yet",
-      versions: legacyDetected ? ["1.21.1"] : [],
+        ? "Legacy runtime detected; not modified or verified by onboarding"
+        : "Not installed yet",
+      versions: [],
       path: legacyDetected ? legacyDir : undefined,
-      ready: legacyDetected,
+      ready: false,
+      installed: false,
+      launchReady: false,
+      runtimeReady: false,
       id: "neoforge-1.21.1",
-      version: legacyDetected ? "1.21.1" : null,
+      version: null,
       loader: "neoforge",
       pluginsReady: false,
       pluginsInstalled: false,
@@ -681,7 +1084,7 @@ export class OnboardingManager {
       plugin.hasDll
     ) {
       const installed = hasBinary;
-      const ready = hasBinary || Boolean(manifest?.ready);
+      const ready = hasBinary;
       return {
         state: (ready ? "ready" : "partial") as OnboardingItemState,
         label: "Bedrock BDS + LeviLamina",
@@ -732,7 +1135,7 @@ export class OnboardingManager {
         : "Not provisioned yet",
       versions: [],
       path: legacyPath,
-      ready: Boolean(legacyPath),
+      ready: false,
       installed: legacyInstalled,
       id: "bds-ll",
       version: null,
@@ -793,6 +1196,8 @@ export class OnboardingManager {
       needsOnboarding: !ready,
       recommendedJavaVersion: DEFAULT_JAVA_VERSION,
       availableJavaVersions: [...JAVA_VERSIONS],
+      availableBedrockVersions: [...BEDROCK_VERSIONS],
+      defaultBedrockVersion: LATEST_VERSION,
       defaultJavaVersion: DEFAULT_JAVA_VERSION,
       defaultSource: "bmclapi",
       proxy: this.proxy,
@@ -1038,7 +1443,7 @@ export class OnboardingManager {
         : "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
     this.appendLog(job, `Fetching version manifest from ${manifestUrl}`);
     const manifest = await this.transport.fetchJson(manifestUrl, {
-      proxy: this.proxy,
+      proxy: this.transportProxy,
       signal,
     });
     const entry = Array.isArray(manifest?.versions)
@@ -1055,7 +1460,7 @@ export class OnboardingManager {
     const versionMetaUrl =
       job.source === "bmclapi" ? rewriteForBmclapi(entry.url) : entry.url;
     const versionMeta = await this.transport.fetchJson(versionMetaUrl, {
-      proxy: this.proxy,
+      proxy: this.transportProxy,
       signal,
     });
     const clientInfo = versionMeta?.downloads?.client;
@@ -1076,7 +1481,7 @@ export class OnboardingManager {
     step.detail = "Downloading client JAR";
     let lastEmit = 0;
     const download = await this.transport.downloadFile(clientUrl, cacheJar, {
-      proxy: this.proxy,
+      proxy: this.transportProxy,
       signal,
       onProgress: (downloaded, total) => {
         const pct =
@@ -1136,7 +1541,9 @@ export class OnboardingManager {
     this.recalcProgress(job);
     this.emitJob(job);
 
+    checkCancelled(signal);
     await this.resources.java.import(job.version, destDir);
+    checkCancelled(signal);
     this.onEvent({ type: "resources" });
     this.appendLog(
       job,
@@ -1149,109 +1556,245 @@ export class OnboardingManager {
     step: OnboardingStep,
     signal: AbortSignal
   ) {
+    checkCancelled(signal);
     const loader = targetInfo(job.version).loader;
     const serverId = `${loader}-${job.version}`;
-    const serverDir = join(this.resRoot, "servers", "java", serverId);
-    await mkdir(join(serverDir, "mods"), { recursive: true });
-
-    let installerUrl = "";
+    const parent = join(this.resRoot, "servers", "java");
+    const serverDir = join(parent, serverId);
+    assertNoLinks(parent);
+    if (pathPresent(serverDir)) {
+      throw new Error(
+        `Refusing to overwrite or execute an existing server directory: ${serverDir}`
+      );
+    }
     let loaderVersion = "";
+    let installerUrl = "";
+    const selectLatest = (values: unknown[]) =>
+      values
+        .filter(
+          (value): value is string =>
+            typeof value === "string" && /^\d+(?:\.\d+)+(?:-beta)?$/.test(value)
+        )
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+        .at(-1) || "";
     if (loader === "neoforge") {
       if (job.source === "bmclapi") {
         const list = await this.transport.fetchJson(
           `https://bmclapi2.bangbang93.com/neoforge/list/${job.version}`,
-          { proxy: this.proxy, signal }
+          { proxy: this.transportProxy, signal }
         );
-        const latest = Array.isArray(list) ? list[list.length - 1] : null;
-        loaderVersion = latest?.version || "";
-        if (!loaderVersion)
-          throw new Error(`No NeoForge version found for ${job.version}`);
+        loaderVersion = selectLatest(
+          Array.isArray(list) ? list.map((item) => item?.version) : []
+        );
         installerUrl = `https://bmclapi2.bangbang93.com/neoforge/version/${loaderVersion}/download/installer.jar`;
       } else {
         const meta = await this.transport.fetchJson(
           "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge",
-          { proxy: this.proxy, signal }
+          { proxy: this.transportProxy, signal }
         );
-        const matching = Array.isArray(meta?.versions)
-          ? meta.versions.filter((v: string) => v.startsWith("21.1."))
-          : [];
-        loaderVersion = matching[matching.length - 1] || "";
-        if (!loaderVersion) throw new Error(`No NeoForge 21.1.* release found`);
+        loaderVersion = selectLatest(
+          Array.isArray(meta?.versions)
+            ? meta.versions.filter(
+                (v: unknown) => typeof v === "string" && v.startsWith("21.1.")
+              )
+            : []
+        );
         installerUrl = `https://maven.neoforged.net/releases/net/neoforged/neoforge/${loaderVersion}/neoforge-${loaderVersion}-installer.jar`;
       }
+    } else if (job.source === "bmclapi") {
+      const list = await this.transport.fetchJson(
+        `https://bmclapi2.bangbang93.com/forge/minecraft/${job.version}`,
+        { proxy: this.transportProxy, signal }
+      );
+      loaderVersion = selectLatest(
+        Array.isArray(list) ? list.map((item) => item?.version) : []
+      );
+      installerUrl = `https://bmclapi2.bangbang93.com/forge/download?mcversion=${job.version}&version=${loaderVersion}&category=installer&format=jar`;
     } else {
-      if (job.source === "bmclapi") {
-        const list = await this.transport.fetchJson(
-          `https://bmclapi2.bangbang93.com/forge/minecraft/${job.version}`,
-          { proxy: this.proxy, signal }
-        );
-        const latest = Array.isArray(list) ? list[list.length - 1] : null;
-        loaderVersion = latest?.version || "";
-        if (!loaderVersion)
-          throw new Error(`No Forge version found for ${job.version}`);
-        installerUrl = `https://bmclapi2.bangbang93.com/forge/download?mcversion=${job.version}&version=${loaderVersion}&category=installer&format=jar`;
-      } else {
-        const promos = await this.transport.fetchJson(
-          "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json",
-          { proxy: this.proxy, signal }
-        );
-        loaderVersion =
-          promos?.promos?.[`${job.version}-recommended`] ||
-          promos?.promos?.[`${job.version}-latest`] ||
-          "";
-        if (!loaderVersion)
-          throw new Error(`No Forge release found for ${job.version}`);
-        installerUrl = `https://maven.minecraftforge.net/net/minecraftforge/forge/${job.version}-${loaderVersion}/forge-${job.version}-${loaderVersion}-installer.jar`;
-      }
+      const promos = await this.transport.fetchJson(
+        "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json",
+        { proxy: this.transportProxy, signal }
+      );
+      loaderVersion =
+        promos?.promos?.[`${job.version}-recommended`] ||
+        promos?.promos?.[`${job.version}-latest`] ||
+        "";
+      installerUrl = `https://maven.minecraftforge.net/net/minecraftforge/forge/${job.version}-${loaderVersion}/forge-${job.version}-${loaderVersion}-installer.jar`;
     }
-
-    const installerName = `${loader}-${loaderVersion}-installer.jar`;
-    const installerPath = join(serverDir, installerName);
-    this.appendLog(job, `Downloading ${installerName} from ${installerUrl}`);
-    step.detail = `Downloading ${installerName}`;
-    step.progress = 30;
-    this.recalcProgress(job);
-    this.emitJob(job);
-
-    const download = await this.transport.downloadFile(
-      installerUrl,
-      installerPath,
-      { proxy: this.proxy, signal }
-    );
-    await writeFile(join(serverDir, "eula.txt"), "eula=true\n", "utf8");
-    const manifest = {
-      id: serverId,
-      edition: "java",
-      version: job.version,
-      loader,
-      loaderVersion,
-      installer: installerName,
-      sha256: download.sha256,
-      source: job.source,
-      installedAt: new Date().toISOString(),
-      pluginsInstalled: existsSync(
-        join(serverDir, "mods", "dynamicx-rehearsal.json")
-      ),
-      ready: true,
-    };
-    await writeFile(
-      join(serverDir, "dynamicx-server.json"),
-      JSON.stringify(manifest, null, 2),
-      "utf8"
-    );
-    this.appendLog(job, `Provisioned Java server installer at ${serverDir}`);
+    checkCancelled(signal);
+    if (
+      !/^\d+(?:\.\d+)+(?:-beta)?$/.test(loaderVersion) ||
+      (loader === "neoforge" && !loaderVersion.startsWith("21.1."))
+    ) {
+      throw new Error(`No valid ${loader} release found for ${job.version}`);
+    }
+    const staging = join(parent, `.${serverId}.install-${job.id}`);
+    await mkdir(parent, { recursive: true });
+    assertNoLinks(parent);
+    await mkdir(staging); // Exclusive: never run an installer in a pre-existing directory.
+    try {
+      await writeFile(
+        join(staging, ONBOARDING_OWNER),
+        JSON.stringify({
+          managedBy: "dynamicx-onboarding",
+          jobId: job.id,
+        }),
+        { flag: "wx" }
+      );
+      checkCancelled(signal);
+      const installerName = `${loader}-${loaderVersion}-installer.jar`;
+      const installerPath = join(staging, installerName);
+      step.detail = `Downloading ${installerName}`;
+      step.progress = 30;
+      this.recalcProgress(job);
+      this.appendLog(job, `Downloading installer from ${installerUrl}`);
+      this.emitJob(job);
+      const download = await this.transport.downloadFile(
+        installerUrl,
+        installerPath,
+        {
+          proxy: this.transportProxy,
+          signal,
+        }
+      );
+      checkCancelled(signal);
+      await validateInstaller(installerPath, signal);
+      const javaCommand =
+        this.options.javaCommand ||
+        process.env.DYNAMICX_JAVA ||
+        (process.env.JAVA_HOME
+          ? join(
+              process.env.JAVA_HOME,
+              "bin",
+              process.platform === "win32" ? "java.exe" : "java"
+            )
+          : "java");
+      step.detail =
+        "Executing installer --installServer in a new job-owned directory";
+      step.progress = 55;
+      this.recalcProgress(job);
+      this.emitJob(job);
+      await executeInstaller({
+        command: javaCommand,
+        prefixArgs: this.options.javaArgs || [],
+        cwd: staging,
+        installerName,
+        jobId: job.id,
+        signal,
+        timeoutMs: this.options.installerTimeoutMs ?? 10 * 60 * 1000,
+        onLog: (line) => this.appendLog(job, `[installer] ${line}`),
+      });
+      checkCancelled(signal);
+      assertOwnedServer(staging, job.id);
+      const layout = javaLayout(staging, loader, loaderVersion, job.version);
+      if (!layout)
+        throw new Error(
+          "Installer exited without generated launch scripts, argument files and libraries"
+        );
+      assertNoLinks(join(staging, "mods"));
+      await mkdir(join(staging, "mods"), { recursive: true });
+      checkCancelled(signal);
+      assertNoLinks(join(staging, "eula.txt"));
+      // Keep the existing automatic EULA behavior; no manual consent gate is added.
+      await writeFile(join(staging, "eula.txt"), "eula=true\n", "utf8");
+      checkCancelled(signal);
+      const manifest = {
+        id: serverId,
+        managedBy: "dynamicx-onboarding",
+        jobId: job.id,
+        edition: "java",
+        version: job.version,
+        minecraftVersion: job.version,
+        loader,
+        loaderVersion,
+        installer: installerName,
+        sha256: download.sha256,
+        source: job.source,
+        installedAt: new Date().toISOString(),
+        installed: true,
+        installationStatus: "installed",
+        launchReady: true,
+        ready: true,
+        runtimeReady: false,
+        pluginsInstalled: false,
+        launch: {
+          command: javaCommand,
+          args: [
+            ...(this.options.javaArgs || []),
+            "@user_jvm_args.txt",
+            `@${layout.argsFile}`,
+            "nogui",
+          ],
+          cwd: ".",
+        },
+      };
+      await writeFile(
+        join(staging, "dynamicx-server.json"),
+        JSON.stringify(manifest, null, 2),
+        { flag: "wx" }
+      );
+      checkCancelled(signal);
+      assertOwnedServer(staging, job.id);
+      if (pathPresent(serverDir))
+        throw new Error(
+          "Server destination became occupied during installation"
+        );
+      // Publish synchronously after the final check; cancellation cannot interleave.
+      renameSync(staging, serverDir);
+      step.detail =
+        "Installed launch files and libraries; runtime not started or verified";
+      this.appendLog(
+        job,
+        `Installed Java server at ${serverDir}; Java plugin remains unavailable.`
+      );
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true }).catch(() => {});
+      throw error;
+    }
   }
 
   private async provisionBedrockServer(
     job: OnboardingJob,
     step: OnboardingStep,
-    _signal: AbortSignal
+    signal: AbortSignal
   ) {
-    const serverDir = join(this.resRoot, "servers", "bedrock", "bds-ll");
-    await mkdir(join(serverDir, "mods"), { recursive: true });
-    await mkdir(join(serverDir, "behavior_packs"), { recursive: true });
-    await mkdir(join(serverDir, "resource_packs"), { recursive: true });
-    await mkdir(join(serverDir, "worlds"), { recursive: true });
+    checkCancelled(signal);
+    const parent = join(this.resRoot, "servers", "bedrock");
+    const serverDir = join(parent, "bds-ll");
+    assertNoLinks(parent);
+    await mkdir(parent, { recursive: true });
+    assertNoLinks(parent);
+    if (!pathPresent(serverDir)) {
+      await mkdir(serverDir); // Exclusive: onboarding never adopts an existing user server.
+      await writeFile(
+        join(serverDir, ONBOARDING_OWNER),
+        JSON.stringify({
+          managedBy: "dynamicx-onboarding",
+          jobId: job.id,
+        }),
+        { flag: "wx" }
+      );
+    } else if (
+      readJsonSafe(join(serverDir, ONBOARDING_OWNER))?.managedBy !==
+      "dynamicx-onboarding"
+    ) {
+      throw new Error(
+        `Refusing to modify an existing unmanaged Bedrock server directory: ${serverDir}`
+      );
+    }
+    assertNoLinks(serverDir);
+    checkCancelled(signal);
+    for (const folder of [
+      "mods",
+      "behavior_packs",
+      "resource_packs",
+      "worlds",
+    ]) {
+      const path = join(serverDir, folder);
+      assertNoLinks(path);
+      checkCancelled(signal);
+      await mkdir(path, { recursive: true });
+    }
 
     const hasModBinary = existsSync(join(serverDir, "bedrock_server_mod.exe"));
     const hasBinary = this.hasBedrockExecutable(serverDir);
@@ -1270,16 +1813,16 @@ export class OnboardingManager {
         : existsSync(join(serverDir, "bedrock_server"))
         ? "bedrock_server"
         : null,
-      ready: hasBinary || Boolean(existing.ready),
+      ready: hasBinary,
       binaryPresent: hasBinary,
       leviLaminaPresent: hasLeviLamina,
       updatedAt: new Date().toISOString(),
     };
+    checkCancelled(signal);
+    assertNoLinks(manifestPath);
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
     step.detail = hasBinary
-      ? hasModBinary && hasLeviLamina
-        ? "Bedrock BDS + LeviLamina runtime verified"
-        : "Bedrock BDS executable verified"
+      ? "Bedrock executable files detected; runtime has not been started or verified"
       : "Prepared .dynamicx-res/servers/bedrock/bds-ll LeviLamina layout";
     this.appendLog(job, `Prepared Bedrock server directory at ${serverDir}`);
   }
@@ -1287,18 +1830,27 @@ export class OnboardingManager {
   private async provisionPlugins(
     job: OnboardingJob,
     step: OnboardingStep,
-    _signal: AbortSignal
+    signal: AbortSignal
   ) {
-    // Stage Bedrock rehearsal plugin into real LeviLamina mod layout:
-    // .dynamicx-res/servers/bedrock/bds-ll/mods/DynamicXBedrockRehearsal/{DynamicXBedrockRehearsal.dll, manifest.json}
-    const bdsPluginDir = join(
-      this.resRoot,
-      "servers",
-      "bedrock",
-      "bds-ll",
-      "mods",
-      BEDROCK_LL_PLUGIN_NAME
-    );
+    checkCancelled(signal);
+    const serverDir = join(this.resRoot, "servers", "bedrock", "bds-ll");
+    if (!pathPresent(serverDir))
+      await this.provisionBedrockServer(job, step, signal);
+    if (
+      readJsonSafe(join(serverDir, ONBOARDING_OWNER))?.managedBy !==
+      "dynamicx-onboarding"
+    ) {
+      throw new Error(
+        "Refusing to modify plugins in an unmanaged Bedrock server directory"
+      );
+    }
+    assertNoLinks(serverDir);
+    assertNoLinks(join(serverDir, "dynamicx-server.json"));
+    checkCancelled(signal);
+    const bdsPluginDir = join(serverDir, "mods", BEDROCK_LL_PLUGIN_NAME);
+    assertNoLinks(bdsPluginDir);
+    assertNoLinks(join(bdsPluginDir, BEDROCK_LL_PLUGIN_DLL));
+    assertNoLinks(join(bdsPluginDir, BEDROCK_LL_PLUGIN_MANIFEST));
     await mkdir(bdsPluginDir, { recursive: true });
 
     const artifactDirCandidates = [
@@ -1325,9 +1877,11 @@ export class OnboardingManager {
       const candidateDll = join(candidateDir, BEDROCK_LL_PLUGIN_DLL);
       const candidateManifest = join(candidateDir, BEDROCK_LL_PLUGIN_MANIFEST);
       if (existsSync(candidateDll)) {
+        checkCancelled(signal);
         await copyFile(candidateDll, join(bdsPluginDir, BEDROCK_LL_PLUGIN_DLL));
         copiedDll = true;
         if (existsSync(candidateManifest)) {
+          checkCancelled(signal);
           await copyFile(
             candidateManifest,
             join(bdsPluginDir, BEDROCK_LL_PLUGIN_MANIFEST)
@@ -1346,6 +1900,7 @@ export class OnboardingManager {
         BEDROCK_LL_PLUGIN_MANIFEST
       );
       if (existsSync(sourceManifest)) {
+        checkCancelled(signal);
         await copyFile(
           sourceManifest,
           join(bdsPluginDir, BEDROCK_LL_PLUGIN_MANIFEST)
@@ -1365,6 +1920,7 @@ export class OnboardingManager {
             installedAt: new Date().toISOString(),
           },
         };
+        checkCancelled(signal);
         await writeFile(
           join(bdsPluginDir, BEDROCK_LL_PLUGIN_MANIFEST),
           JSON.stringify(pluginManifest, null, 2),
@@ -1388,58 +1944,36 @@ export class OnboardingManager {
     bdsManifest.pluginsInstalled = copiedDll;
     bdsManifest.pluginManifestStaged = true;
     bdsManifest.pluginBinaryStaged = copiedDll;
+    checkCancelled(signal);
     await writeFile(
       bdsManifestPath,
       JSON.stringify(bdsManifest, null, 2),
       "utf8"
     );
 
-    // Stage Java rehearsal mod config marker if a Java server directory exists
-    const javaServerDir = join(
-      this.resRoot,
-      "servers",
-      "java",
-      `${targetInfo(job.version).loader}-${job.version}`
+    // No Java rehearsal mod is implemented; never write a JSON marker as a plugin.
+    this.appendLog(
+      job,
+      "Java rehearsal plugin is unavailable; pluginsReady remains false."
     );
-    if (existsSync(javaServerDir)) {
-      await mkdir(join(javaServerDir, "mods"), { recursive: true });
-      await writeFile(
-        join(javaServerDir, "mods", "dynamicx-rehearsal.json"),
-        JSON.stringify(
-          {
-            name: "dynamicx-rehearsal",
-            version: "0.1.0",
-            installedAt: new Date().toISOString(),
-          },
-          null,
-          2
-        ),
-        "utf8"
-      );
-      const javaManifestPath = join(javaServerDir, "dynamicx-server.json");
-      const javaManifest = readJsonSafe(javaManifestPath);
-      if (javaManifest) {
-        javaManifest.pluginsInstalled = true;
-        await writeFile(
-          javaManifestPath,
-          JSON.stringify(javaManifest, null, 2),
-          "utf8"
-        );
-      }
-    }
 
+    checkCancelled(signal);
     step.detail = copiedDll
-      ? "Staged DynamicXBedrockRehearsal.dll & manifest.json into mods/DynamicXBedrockRehearsal"
-      : "Staged DynamicXBedrockRehearsal manifest.json (DynamicXBedrockRehearsal.dll not built yet)";
+      ? "Staged Bedrock DLL and manifest; Java plugin is not available"
+      : "Staged Bedrock plugin manifest only (DLL not built); Java plugin is not available";
     this.appendLog(job, step.detail);
   }
 
   async importApk(input: OnboardingImportApkRequest) {
-    const version =
-      typeof input.version === "string" &&
-      BEDROCK_VERSIONS.includes(input.version as any)
-        ? input.version
-        : LATEST_VERSION;
+    if (
+      input.version !== undefined &&
+      !BEDROCK_VERSIONS.includes(input.version as any)
+    ) {
+      throw new Error(
+        `Unsupported Bedrock APK version: ${String(input.version)}`
+      );
+    }
+    const version = input.version ?? LATEST_VERSION;
 
     let importSource: string;
     const localPath =

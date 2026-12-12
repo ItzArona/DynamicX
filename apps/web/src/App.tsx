@@ -670,8 +670,8 @@ export default function App() {
     [refreshOnboarding]
   );
   const handleImportApk = useCallback(
-    async (apkPath: string) => {
-      const res = await importBedrockApk({ apkPath });
+    async (apkPath: string, version: string) => {
+      const res = await importBedrockApk({ apkPath, version });
       if (res.status) setOnboardingStatus(res.status);
       else await refreshOnboarding();
       if (activeRef.current)
