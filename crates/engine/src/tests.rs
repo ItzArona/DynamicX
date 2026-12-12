@@ -197,6 +197,34 @@ fn level_header_matches_payload() {
     assert_eq!(tags["SpawnY"].value, 90);
     assert_eq!(tags["LevelName"].value, "Test 建筑");
 }
+
+#[test]
+fn bedrock_level_metadata_preserves_each_supported_target() {
+    for (version, release, network) in [
+        ("1.26.62.1", [1, 26, 62, 1, 0], 2225),
+        ("1.26.60.6", [1, 26, 60, 6, 0], 2225),
+        ("1.26.0.2", [1, 26, 0, 2, 0], 924),
+        ("1.20.12.01", [1, 20, 12, 1, 0], 594),
+    ] {
+        let mut p = project();
+        p.version = version.into();
+        assert!(model::project(&p).is_ok(), "{version}");
+        let result = op(&mut p, "export_level", json!({}));
+        let bytes = STANDARD.decode(result["base64"].as_str().unwrap()).unwrap();
+        let tags = nbt::decode(&bytes[8..]).unwrap();
+        assert_eq!(tags["NetworkVersion"].value, network, "{version}");
+        for key in ["MinimumCompatibleClientVersion", "lastOpenedWithVersion"] {
+            let actual: Vec<i64> = tags[key]
+                .as_list()
+                .unwrap()
+                .iter()
+                .map(|tag| tag.as_int().unwrap())
+                .collect();
+            assert_eq!(actual, release, "{version}: {key}");
+        }
+    }
+}
+
 #[test]
 fn terrain_is_deterministic() {
     let mut p = project();

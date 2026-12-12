@@ -317,26 +317,16 @@ pub fn level(p: &Project, args: &Value) -> Result<Value, String> {
         .unwrap_or([0, 80, 0]);
     model::pos(spawn)?;
     let name = args["name"].as_str().unwrap_or(&p.name);
-    let target = if p.version == "1.20.12.01" {
-        vec![1, 20, 12, 1, 0]
-    } else if p.version == "1.26.62.1" {
-        vec![1, 26, 62, 1, 0]
-    } else {
-        vec![1, 26, 0, 2, 0]
+    let (target, network) = match p.version.as_str() {
+        "1.20.12.01" => ([1, 20, 12, 1, 0], 594),
+        "1.26.62.1" => ([1, 26, 62, 1, 0], 2225),
+        "1.26.60.6" => ([1, 26, 60, 6, 0], 2225),
+        _ => ([1, 26, 0, 2, 0], 924),
     };
     let c = comp([
         ("LevelName", Tag::string(name)),
         ("StorageVersion", Tag::int(10)),
-        (
-            "NetworkVersion",
-            Tag::int(if p.version == "1.20.12.01" {
-                594
-            } else if p.version == "1.26.62.1" {
-                2225
-            } else {
-                924
-            }),
-        ),
+        ("NetworkVersion", Tag::int(network)),
         ("Generator", Tag::int(2)),
         (
             "FlatWorldLayers",
