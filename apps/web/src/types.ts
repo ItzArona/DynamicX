@@ -206,14 +206,22 @@ export interface OnboardingStatus {
   ready: boolean;
   recommendedJavaVersion: string;
   availableJavaVersions?: string[];
+  availableBedrockVersions?: string[];
+  defaultBedrockVersion?: string;
   defaultSource?: DownloadSource;
+  proxy?: string;
   javaResources: OnboardingComponentStatus;
   bedrockResources: OnboardingComponentStatus & {
     sharedFromJava?: boolean;
     nativeApkImported?: boolean;
   };
   servers: {
-    java: OnboardingComponentStatus & { pluginsReady?: boolean };
+    java: OnboardingComponentStatus & {
+      installed?: boolean;
+      launchReady?: boolean;
+      runtimeReady?: boolean;
+      pluginsReady?: boolean;
+    };
     bedrock: OnboardingComponentStatus & { pluginsReady?: boolean };
   };
   job?: OnboardingJob | null;
@@ -228,6 +236,7 @@ export interface OnboardingInstallRequest {
 }
 export interface ApkImportRequest {
   apkPath?: string;
-  fileName?: string;
+  version?: string;
+  filename?: string;
   base64?: string;
 }
