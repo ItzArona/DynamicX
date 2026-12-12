@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   RehearsalManager,
+  createMockRunner,
   type RehearsalRunner,
   type RunnerContext,
   type RunSummary,
@@ -256,7 +257,7 @@ test('rehearsal root locking prevents two managers and close is idempotent with 
   const entered = gate<void>(), release = gate<void>();
   const manager = await RehearsalManager.open({ dataRoot: f.dataRoot, limits: { shutdownGraceMs: 20 }, runner: { kind: 'mock', async run() { entered.resolve(); await release.promise; } } });
   t.after(async () => { release.resolve(); await manager.close(); await f.cleanup(); });
-  await assert.rejects(RehearsalManager.open({ dataRoot: f.dataRoot }), rehearsalCode('root_locked'));
+  await assert.rejects(RehearsalManager.open({ dataRoot: f.dataRoot, runner: createMockRunner() }), rehearsalCode('root_locked'));
   const active = await manager.start(requestFor(f.project)); await entered.promise;
   const queued = await manager.start(requestFor(f.project));
   const closing = manager.close();
@@ -266,10 +267,10 @@ test('rehearsal root locking prevents two managers and close is idempotent with 
   assert.equal((await manager.inspect(queued.runId)).executionStatus, 'interrupted');
   assert.equal((await readTask(f.dataRoot, active.runId)).executionStatus, 'interrupted');
   await assert.rejects(manager.start(requestFor(f.project)), rehearsalCode('manager_closed'));
-  await assert.rejects(RehearsalManager.open({ dataRoot: f.dataRoot }), rehearsalCode('root_locked'));
+  await assert.rejects(RehearsalManager.open({ dataRoot: f.dataRoot, runner: createMockRunner() }), rehearsalCode('root_locked'));
   release.resolve();
   await eventually(async () => {
-    try { return await RehearsalManager.open({ dataRoot: f.dataRoot }); }
+    try { return await RehearsalManager.open({ dataRoot: f.dataRoot, runner: createMockRunner() }); }
     catch (error) { if ((error as { code?: string }).code === 'root_locked') return null; throw error; }
   }, Boolean, 'root unlock after runner settles').then(async reopened => {
     assert(reopened);
@@ -292,7 +293,7 @@ test('rehearsal actual child exit recovers stale lock and marks persisted queued
   const ids = JSON.parse(stdout.trim()) as { active: string; queued: string };
   assert.equal((await readTask(f.dataRoot, ids.active)).executionStatus, 'running');
   assert.equal((await readTask(f.dataRoot, ids.queued)).executionStatus, 'queued');
-  const manager = await RehearsalManager.open({ dataRoot: f.dataRoot });
+  const manager = await RehearsalManager.open({ dataRoot: f.dataRoot, runner: createMockRunner() });
   try {
     for (const id of [ids.active, ids.queued]) {
       const recovered = await manager.inspect(id);
@@ -322,22 +323,22 @@ test('rehearsal restart preserves completed/failed/cancelled terminal states and
   for (const mutation of mutations) {
     await t.test(mutation.name, async t => {
       const f = await createRehearsalFixture(); t.after(() => f.cleanup());
-      const manager = await RehearsalManager.open({ dataRoot: f.dataRoot });
+      const manager = await RehearsalManager.open({ dataRoot: f.dataRoot, runner: createMockRunner() });
       const run = await manager.start(requestFor(f.project));
       const completed = await terminalRun(manager, run.runId); await manager.close();
       assert.equal(completed.executionStatus, 'completed');
       const path = runPath(f.dataRoot, run.runId, 'task.json');
       const task = JSON.parse(await readFile(path, 'utf8')) as Record<string, any>;
       mutation.change(task); const corrupted = JSON.stringify(task); await writeFile(path, corrupted);
-      await assert.rejects(RehearsalManager.open({ dataRoot: f.dataRoot }), rehearsalCode('storage'));
+      await assert.rejects(RehearsalManager.open({ dataRoot: f.dataRoot, runner: createMockRunner() }), rehearsalCode('storage'));
       assert.equal(await readFile(path, 'utf8'), corrupted, 'Invalid persisted task must not be rewritten into a false valid result.');
       await f.assertOriginalUnchanged();
     });
   }
   const f = await createRehearsalFixture(); t.after(() => f.cleanup());
-  let manager = await RehearsalManager.open({ dataRoot: f.dataRoot });
+  let manager = await RehearsalManager.open({ dataRoot: f.dataRoot, runner: createMockRunner() });
   const run = await manager.start(requestFor(f.project)); const done = await terminalRun(manager, run.runId); await manager.close();
-  manager = await RehearsalManager.open({ dataRoot: f.dataRoot });
+  manager = await RehearsalManager.open({ dataRoot: f.dataRoot, runner: createMockRunner() });
   try { assert.deepEqual(await manager.inspect(run.runId), done); }
   finally { await manager.close(); }
 });
@@ -345,7 +346,7 @@ test('rehearsal restart preserves completed/failed/cancelled terminal states and
 test("rehearsal recovery preserves partial unpublished UUID directories without blocking valid runs or inventing completed jobs", async (t) => {
   const f = await createRehearsalFixture();
   t.after(() => f.cleanup());
-  let manager = await RehearsalManager.open({ dataRoot: f.dataRoot });
+  let manager = await RehearsalManager.open({ dataRoot: f.dataRoot, runner: createMockRunner() });
   try {
     const valid = await manager.start(requestFor(f.project, 0));
     const done = await terminalRun(manager, valid.runId);
@@ -372,7 +373,7 @@ test("rehearsal recovery preserves partial unpublished UUID directories without 
       orphans.push({ id, before: await snapshotDirectory(directory) });
     }
     // These are real on-disk crash-stage fixtures, not a claim that a live BDS was started.
-    manager = await RehearsalManager.open({ dataRoot: f.dataRoot });
+    manager = await RehearsalManager.open({ dataRoot: f.dataRoot, runner: createMockRunner() });
     assert.deepEqual(await manager.inspect(valid.runId), done);
     const listed = await manager.list();
     for (const orphan of orphans)
@@ -443,7 +444,7 @@ test(
       evidence.inputSha256
     );
     const before = await snapshotDirectory(evidence.runDirectory);
-    const manager = await RehearsalManager.open({ dataRoot: f.dataRoot });
+    const manager = await RehearsalManager.open({ dataRoot: f.dataRoot, runner: createMockRunner() });
     try {
       assert.equal(
         (await manager.list()).runs.length,

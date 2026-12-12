@@ -1,45 +1,179 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { dryRun } from '../apps/server/src/dry-run.js';
-import { requiresEntityPermission,commandUsesEntities } from '../apps/server/src/store.js';
-import { catalog } from '../apps/server/src/catalog.js';
-import { tag } from '../apps/server/src/world.js';
-import type { Project,Block,Vec3 } from '../apps/server/src/types.js';
-const block=(pos:Vec3,name:string,states:Block['states']={},nbt?:Block['nbt']):Block=>({pos,name:'minecraft:'+name,states,nbt});
-const project=(blocks:Block[]):Project=>({id:'00000000-0000-4000-8000-000000000000',name:'test',version:'1.26.0.2',createdAt:'',updatedAt:'',blocks,entities:[],metadata:{}});
+import test from "node:test";
+import assert from "node:assert/strict";
+import { dryRun } from "../apps/server/src/dry-run.js";
+import {
+  requiresEntityPermission,
+  commandUsesEntities,
+} from "../apps/server/src/store.js";
+import { catalog } from "../apps/server/src/catalog.js";
+import { tag } from "../apps/server/src/world.js";
+import type { Project } from "../apps/server/src/types.js";
 
-test('57 tools expose bounded schemas and prompt-only entity policy',()=>{
-  assert.equal(catalog.length,57);assert.equal(new Set(catalog.map(t=>t.name)).size,57);
-  assert(!catalog.some(t=>/authoriz/.test(t.name)));
-  assert(!catalog.find(t=>t.name==='block_set')!.schema.safeParse({projectId:'00000000-0000-4000-8000-000000000000',pos:[0,0,0],block:{name:'minecraft:stone'},entityAuthorized:true}).success);
+const projectId = "00000000-0000-4000-8000-000000000000";
+const schema = (name: string) =>
+  catalog.find((tool) => tool.name === name)!.schema;
+
+test("58 tools expose bounded schemas and prompt-only entity policy", () => {
+  assert.equal(catalog.length, 58);
+  assert.equal(new Set(catalog.map((tool) => tool.name)).size, 58);
+  assert(!catalog.some((tool) => /authoriz/.test(tool.name)));
+  assert(
+    !schema("block_set").safeParse({
+      projectId,
+      pos: [0, 0, 0],
+      block: { name: "minecraft:stone" },
+      entityAuthorized: true,
+    }).success
+  );
+  assert(catalog.find((tool) => tool.name === "dry_run_cancel")!.destructive);
 });
-test('wire propagation attenuates and does not mutate source project',()=>{
-  const p=project([block([0,0,0],'lever'),...Array.from({length:4},(_,i)=>block([i+1,0,0],'redstone_wire')),block([5,0,0],'redstone_lamp')]),before=JSON.stringify(p);
-  const r=dryRun(p,{ticks:4,inputs:[{pos:[0,0,0],powered:true,tick:1},{pos:[0,0,0],powered:false,tick:3}]});
-  assert(r.trace.some(e=>e.tick===1&&e.pos[0]===5&&e.power===11));
-  assert(r.trace.some(e=>e.tick===3&&e.pos[0]===5&&e.power===0));
-  assert.equal(r.authoritative,false);assert.equal(JSON.stringify(p),before);
+
+test("Zod 4 records preserve required typed NBT values and bounded scalar states", () => {
+  const base = {
+    projectId,
+    pos: [0, 0, 0],
+    block: { name: "minecraft:stone" },
+  };
+  assert(
+    schema("block_set").safeParse({
+      ...base,
+      block: {
+        ...base.block,
+        states: { direction: 2, powered: true, name: "east" },
+        nbt: { CustomName: tag("string", "saved") },
+      },
+    }).success
+  );
+  for (const value of [
+    { type: "string" },
+    { type: "invented", value: "bad" },
+    { type: "string", value: "ok", extra: true },
+  ]) {
+    assert(
+      !schema("block_set").safeParse({
+        ...base,
+        block: { ...base.block, nbt: { CustomName: value } },
+      }).success
+    );
+  }
+  assert(
+    !schema("block_set").safeParse({
+      ...base,
+      block: { ...base.block, states: { nested: { bad: true } } },
+    }).success
+  );
 });
-test('repeater waits two game ticks before powering its output',()=>{
-  const p=project([block([0,0,0],'redstone_block'),block([1,0,0],'redstone_wire'),block([2,0,0],'unpowered_repeater',{direction:3,repeater_delay:0}),block([3,0,0],'redstone_wire')]);
-  const r=dryRun(p,{ticks:4,inputs:[]});
-  assert(r.trace.some(e=>e.pos[0]===3&&e.tick===0&&e.power===0));
-  assert(r.trace.some(e=>e.pos[0]===3&&e.tick===2&&e.power===15));
+
+test("integer blocks and real entity positions share Rust coordinate bounds", () => {
+  for (const pos of [
+    [-30_000_000, -2048, 30_000_000],
+    [30_000_000, 2047, -30_000_000],
+  ]) {
+    assert(
+      schema("block_set").safeParse({
+        projectId,
+        pos,
+        block: { name: "minecraft:stone" },
+      }).success
+    );
+    assert(
+      schema("entity_add").safeParse({
+        projectId,
+        entity: { id: "bounded", identifier: "minecraft:pig", pos },
+      }).success
+    );
+  }
+  assert(
+    schema("entity_add").safeParse({
+      projectId,
+      entity: {
+        id: "fraction",
+        identifier: "minecraft:pig",
+        pos: [0.5, 64.25, -0.5],
+      },
+    }).success
+  );
+  for (const pos of [
+    [0, -2049, 0],
+    [0, 2048, 0],
+    [30_000_001, 0, 0],
+    [0, 0, -30_000_001],
+    [0, Infinity, 0],
+  ]) {
+    assert(
+      !schema("block_set").safeParse({
+        projectId,
+        pos,
+        block: { name: "minecraft:stone" },
+      }).success
+    );
+    assert(
+      !schema("entity_add").safeParse({
+        projectId,
+        entity: { id: "outside", identifier: "minecraft:pig", pos },
+      }).success
+    );
+    assert(
+      !schema("entity_update").safeParse({ projectId, id: "outside", pos })
+        .success
+    );
+  }
 });
-test('conditional command chains observe previous command success',()=>{
-  const p=project([
-    block([0,0,0],'command_block',{facing_direction:5},{Command:tag('string','testforblock 8 0 0 stone'),auto:tag('byte',1)}),
-    block([1,0,0],'chain_command_block',{facing_direction:5,conditional_bit:true},{Command:tag('string','setblock 9 0 0 gold_block'),auto:tag('byte',1)})
-  ]);
-  const no=dryRun(p,{ticks:2,inputs:[]});assert.equal(no.commands.length,1);assert.equal(no.summary.blockChanges,0);
-  p.blocks.push(block([8,0,0],'stone'));const yes=dryRun(p,{ticks:2,inputs:[]});assert.equal(yes.commands.length,2);assert.equal(yes.summary.blockChanges,1);
+
+test("public dry-run schema defaults to synchronous real-runtime jobs and bounds paging", () => {
+  const args = schema("dry_run").parse({ projectId });
+  assert.equal(args.wait, true);
+  assert.equal(args.includeEntities, false);
+  assert(
+    schema("dry_run").safeParse({
+      projectId,
+      wait: false,
+      profileId: "installed-runtime",
+      observe: [[0, 64, 0]],
+      commands: [{ tick: 0, command: "say contract" }],
+    }).success
+  );
+  for (const extra of [
+    { ticks: 1201 },
+    { commands: [{ command: "stop\nsay unsafe" }] },
+    { observe: Array.from({ length: 65 }, () => [0, 0, 0]) },
+    { timeoutMs: 300001 },
+  ])
+    assert(!schema("dry_run").safeParse({ projectId, ...extra }).success);
+  assert(
+    !schema("dry_run_inspect").safeParse({
+      projectId,
+      runId: projectId,
+      limit: 101,
+    }).success
+  );
 });
-test('unknown physics and commands mark report incomplete',()=>{
-  const p=project([block([0,0,0],'piston'),block([2,0,0],'command_block',{}, {Command:tag('string','weather rain'),auto:tag('byte',1)})]);
-  const r=dryRun(p,{ticks:1,inputs:[]});assert.equal(r.status,'incomplete');assert(r.unsupported.some(x=>x.includes('piston')));assert(r.unsupported.some(x=>x.includes('weather')));
+
+test("dryRun without a managed backend rejects instead of fabricating redstone or command behavior", async () => {
+  const project: Project = {
+    id: projectId,
+    name: "No runtime",
+    version: "1.26.60.6",
+    createdAt: "",
+    updatedAt: "",
+    blocks: [],
+    entities: [],
+    metadata: {},
+  };
+  await assert.rejects(dryRun(project, { ticks: 1, inputs: [] }), {
+    code: "RUNTIME_NOT_CONFIGURED",
+  });
 });
-test('entity warnings recognize raw commands and nested typed NBT',()=>{
-  assert(commandUsesEntities('execute as @e run say hello'));assert(commandUsesEntities('/summon pig ~ ~ ~'));assert(commandUsesEntities('tp Steve 0 0 0'));
-  assert(!commandUsesEntities('setblock 0 0 0 stone'));assert(requiresEntityPermission({nested:{Occupants:tag('list',[])}}));
-  assert(requiresEntityPermission({nbt:{Command:tag('string','summon minecraft:pig')}}));
+
+test("entity warnings recognize raw commands and nested typed NBT", () => {
+  assert(commandUsesEntities("execute as @e run say hello"));
+  assert(commandUsesEntities("/summon pig ~ ~ ~"));
+  assert(commandUsesEntities("tp Steve 0 0 0"));
+  assert(!commandUsesEntities("setblock 0 0 0 stone"));
+  assert(requiresEntityPermission({ nested: { Occupants: tag("list", []) } }));
+  assert(
+    requiresEntityPermission({
+      nbt: { Command: tag("string", "summon minecraft:pig") },
+    })
+  );
 });

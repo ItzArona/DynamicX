@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { basename, dirname } from "node:path";
 import {
   RehearsalManager,
+  createMockRunner,
   type RehearsalRunner,
 } from "../../apps/server/src/rehearsal/index.js";
 import { RehearsalStorage } from "../../apps/server/src/rehearsal/storage.js";
@@ -31,7 +32,7 @@ if (process.argv[3] === "publish-input") {
       await new Promise<void>(() => {});
     }
   };
-  const manager = await RehearsalManager.open({ dataRoot });
+  const manager = await RehearsalManager.open({ dataRoot, runner: createMockRunner() });
   await manager.start(requestFor(makeProject(), 0));
 } else {
   const runner: RehearsalRunner = {

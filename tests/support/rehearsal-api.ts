@@ -5,6 +5,7 @@ import type { TestContext } from "node:test";
 import {
   RehearsalError,
   RehearsalManager,
+  createMockRunner,
   type EmitResult,
   type OpenOptions,
   type ProtocolEvent,
@@ -47,6 +48,7 @@ export async function openFixture(
   try {
     manager = await RehearsalManager.open({
       dataRoot: fixture.dataRoot,
+      runner: createMockRunner(),
       ...options,
     });
   } catch (error) {

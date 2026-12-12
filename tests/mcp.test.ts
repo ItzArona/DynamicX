@@ -7,14 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { repositoryRoot, resourceDirectory, resourceFile, nativeEngine } from './support/environment.js';
 
-test('real MCP stdio handshake lists 57 tools and edits a persistent project',{timeout:120000},async()=>{
+test('real MCP stdio handshake lists 58 tools and edits a persistent project',{timeout:120000},async()=>{
   const data=await mkdtemp(join(tmpdir(),'dynamicx-'));
   const client=new Client({name:'dynamicx-integration-test',version:'1.0'});
   const env=Object.fromEntries(Object.entries({...process.env,DYNAMICX_DATA:data,DYNAMICX_PORT:'19474',DYNAMICX_ENGINE:nativeEngine,DYNAMICX_RESOURCES:resourceDirectory,DYNAMICX_JAVA_RESOURCES:join(data,'no-java-autodiscovery'),DYNAMICX_ENGINE_WASM:undefined}).filter((x):x is [string,string]=>typeof x[1]==='string'));
   const transport=new StdioClientTransport({command:process.execPath,args:['--import','tsx',join(repositoryRoot,'apps/server/src/index.ts'),'--stdio'],cwd:repositoryRoot,env,stderr:'pipe'});
   let logs='';transport.stderr?.on('data',b=>logs+=b.toString());
   try{
-    await client.connect(transport);const list=await client.listTools();assert.equal(list.tools.length,57);assert(list.tools.every(t=>t.inputSchema.type==='object'));
+    await client.connect(transport);const list=await client.listTools();assert.equal(list.tools.length,58);assert(list.tools.every(t=>t.inputSchema.type==='object'));
     assert(list.tools.every(t=>!/[\u4e00-\u9fff]/.test(t.description||'')));
     assert.equal(list.tools.find(t=>t.name==='block_set')!.annotations!.destructiveHint,true);
     assert.equal(list.tools.find(t=>t.name==='resource_search')!.annotations!.readOnlyHint,true);
