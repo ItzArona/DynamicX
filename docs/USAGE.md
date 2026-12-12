@@ -2,7 +2,7 @@
 
 ## 启动与路径
 
-单文件产物内嵌运行时、引擎和 WebUI。把它放在有写入权限的目录，运行 `dynamicx --http`，打开 `http://127.0.0.1:4173`；Windows 可执行文件名为 `dynamicx.exe`。服务只监听本机回环地址。
+单文件产物内嵌 Node.js 运行时、Rust 引擎和 WebUI；真实游戏预演另需匹配的外部专用服务器与加载器/插件，Java 项目还需要对应 Java。把产物放在有写入权限的目录，运行 `dynamicx --http`，打开 `http://127.0.0.1:4173`；Windows 可执行文件名为 `dynamicx.exe`。DynamicX HTTP 服务只监听本机回环地址。
 
 默认目录如下：
 
@@ -37,6 +37,18 @@ DynamicX/
 `.dynamicx/` 包含持久数据，删除它会丢失保存的项目与导出。备份前停止实例，再复制数据目录；官方原始资源可单独备份。
 
 移动安装位置时，把可执行文件、`.dynamicx/` 和旁边的官方资源目录一起移动。程序目录内的资源登记保存为相对路径，项目、资产、已导入 Addon 与参考图随目录保留。显式引用安装目录之外的资源使用绝对路径，需要继续保留该位置或重新导入。移动后重新运行 `--print-config` 更新 MCP 客户端中的可执行文件路径。
+
+## 引导下载与代理
+
+WebUI 引导按需安装官方资源和实际服务端；只有下载完成、安装器执行成功且启动文件、依赖与 manifest 检查通过，才将安装标记为就绪，不把安装器 JAR 或占位 JSON 当作完整服务器。Java 保留自动生成 `eula=true`，无需手动接受开关。安装完成并不等于游戏逻辑已验收，也不会自动启动用户的原服务器。
+
+下载默认不强制连接 `127.0.0.1:7890`。代理优先级如下，均只影响当前进程的引导下载，不修改系统设置：
+
+1. 显式 `DYNAMICX_PROXY_URL` 覆盖后续自动选择；支持 HTTP(S) 代理 URL，显式空值表示直连。
+2. 未覆盖时先检查 `NO_PROXY` / `no_proxy`，支持主机、域名后缀、端口与 `*` 绕过。
+3. 根据目标 URL 使用 `HTTPS_PROXY` / `https_proxy` 或 `HTTP_PROXY` / `http_proxy`，再回退 `ALL_PROXY` / `all_proxy`；均无配置则直连。重定向后重新检查目标地址。
+
+取消引导任务会中止本次下载和安装器，清理本次未完成的 staging/partial 文件；不会删除用户已有安装、资源或 SDK。源站错误、摘要错误与安装失败均保留诊断，不用 mock 文件伪装安装成功。
 
 ## MCP 配置
 
@@ -201,7 +213,7 @@ $env:DYNAMICX_RUNTIME_SOURCES = '[".dynamicx-res/servers/bedrock/bds-ll"]'
 
 Java manifest 使用 `kind:"java"`、精确 `gameVersion`，以及安装器生成的直接 `launch` 配置。`launch.command` 为 Java 可执行文件绝对路径、安装内路径，或经 PATH 解析的 `java` / `java.exe`；`launch.args` 包含安装器生成的 `@libraries/...` 参数文件，并保留 JVM 参数、加载器入口和 `nogui`。只能省略 `cwd` 或设为 `"."`，不接受 `.cmd` / `.bat` / `.ps1` / `.sh` 包装脚本。Forge 1.20.1 使用 Java 17，NeoForge 1.21.1 使用 Java 21；Mod 与其依赖须实际安装在服务端内，不从材质资源导入中生成。安装引导及隔离 Java 副本继续自动写入 `eula=true`，无需额外确认开关；使用者仍须遵守 Minecraft EULA。
 
-`GET /api/status` 的 `dryRun.profiles` 提供发现的版本、加载器和运行文件 SHA-256，`dryRun.diagnostics` 提供缺失组件诊断。没有匹配安装时返回 `RUNTIME_UNAVAILABLE`；不会启动占位程序，也不会用旧子集模拟成功结果。安装 manifest 和摘要用于选择与核对本机组件，不是来源认证；只应使用可信的服务器、Mod 和插件，临时目录隔离不是恶意代码沙箱。
+`GET /api/status` 的 `dryRun.profiles` 提供发现的版本、加载器和运行文件 SHA-256，`dryRun.diagnostics` 提供缺失组件诊断。没有匹配安装时返回 `RUNTIME_UNAVAILABLE`；不会启动占位程序，也不会用旧子集模拟成功结果。安装 manifest 和摘要用于选择与核对本机组件，不是来源认证；只应使用可信的服务器、Mod 和插件。回环端口、空白名单、临时目录与进程所有权是防误用边界，不是操作系统级代码沙箱，也不保证原生服务器及 Mod 无法联网；需要完整网络隔离时由使用者配置防火墙或容器等系统边界。
 
 ### 调用、检查与取消
 

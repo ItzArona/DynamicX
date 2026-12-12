@@ -6,6 +6,8 @@ DynamicX 使用 Node.js SEA（Single Executable Application），内嵌打包后
 
 **默认构建不内嵌 Minecraft 官方 APK、纹理、用户项目或 Addon。** 官方资源默认由使用者另行提供；本机私有构建若确需随二进制携带已授权材质，可显式传入 `--resource-config <config.json>`（见下节）。所有项目、缓存与导出默认写入可执行文件旁 `.dynamicx/`。`--data-dir` 可覆盖位置；`--print-paths` 可检查实际路径。单文件不是静态链接承诺，操作系统的标准运行库仍需存在。
 
+内嵌 Node.js 和 Wasm 不等于内嵌 Minecraft 专用服务器。真实 `dry_run` 需要另行安装精确版本的 BDS + LeviLamina + DynamicX 原生插件，或 Forge / NeoForge 服务端与对应 Java。`--resource-config` 只携带白名单静态资源，不携带这些可执行组件、SDK 或用户世界。构建 DynamicX 单文件不需要游戏 SDK；构建原生 Bedrock 插件需要其支持版本的 LeviLamina/BDS 工具链及运行环境，不能因 SEA 冒烟通过而推断其他平台的原生预演可用。配置和隔离边界见 [USAGE.md](USAGE.md#真实服务器-dry-run)。
+
 ## 本机构建
 
 需要 Node.js 24.7.0+、Rust stable、npm 和本平台链接工具。Rustup 环境同时安装与编译器匹配的 `rust-src`，用于收集标准库版权与许可正文：
