@@ -20,6 +20,7 @@ thread_local! {
     static BUFFERS: RefCell<Buffers> = const { RefCell::new(Buffers {
         values: BTreeMap::new(), total: 0,
     }) };
+    static SESSION: RefCell<crate::Session> = RefCell::new(crate::Session::default());
 }
 fn retain(bytes: Vec<u8>) -> u64 {
     BUFFERS.with(|registry| {
@@ -92,15 +93,25 @@ pub extern "C" fn dealloc(pointer: u32, length: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn run(pointer: u32, length: u32) -> u64 {
     let output = if length as usize > crate::MAX_INPUT_BYTES {
+        SESSION.with(|session| *session.borrow_mut() = crate::Session::default());
         br#"{"ok":false,"error":"request exceeds 128 MiB"}"#.to_vec()
     } else {
         BUFFERS.with(|registry| {
             let buffers = registry.borrow();
             match buffers.values.get(&pointer) {
-                Some(input) if input.len() == length as usize => crate::run_bytes(input),
-                _ => br#"{"ok":false,"error":"invalid input allocation or length"}"#.to_vec(),
+                Some(input) if input.len() == length as usize => {
+                    SESSION.with(|session| session.borrow_mut().run_bytes(input))
+                }
+                _ => {
+                    SESSION.with(|session| *session.borrow_mut() = crate::Session::default());
+                    br#"{"ok":false,"error":"invalid input allocation or length"}"#.to_vec()
+                }
             }
         })
     };
-    retain(output)
+    let result = retain(output);
+    if result == 0 {
+        SESSION.with(|session| *session.borrow_mut() = crate::Session::default());
+    }
+    result
 }

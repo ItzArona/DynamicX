@@ -472,3 +472,54 @@ fn java_targets_transform_common_states_and_reject_bedrock_codecs() {
         }
     }
 }
+
+#[test]
+fn sessions_cache_only_their_own_latest_project_and_rebind_revisions() {
+    let mut session = Session::default();
+    let p = project();
+    let reference = json!({"id":p.id,"updatedAt":p.updated_at});
+    let request = json!({"id":"first","op":"project_stats","project":p});
+    let first: Value =
+        serde_json::from_slice(&session.run_bytes(&serde_json::to_vec(&request).unwrap())).unwrap();
+    assert_eq!(first["cache"], reference);
+    let operation = json!({"op":"block_set","projectRef":reference,"projectUpdatedAt":"committed-revision","args":{"pos":[0,64,0],"block":{"name":"minecraft:stone"}}});
+    let changed = session.handle(operation);
+    assert_eq!(changed["ok"], true);
+    assert_eq!(changed["project"]["blocks"].as_array().unwrap().len(), 1);
+    assert_eq!(changed["project"]["updatedAt"], "committed-revision");
+    let stats = json!({"op":"project_stats","projectRef":changed["cache"]});
+    assert_eq!(Session::default().handle(stats.clone())["ok"], false);
+    assert_eq!(session.handle(stats)["result"]["blockCount"], 1);
+    assert_eq!(
+        session.handle(json!({"op":"project_stats","projectRef":reference}))["ok"],
+        false
+    );
+    assert!(session.project.is_none());
+}
+
+#[test]
+fn cached_failed_batches_and_malformed_frames_discard_partial_state() {
+    let mut session = Session::default();
+    let first = session.handle(json!({"op":"project_stats","project":project()}));
+    let reference = first["cache"].clone();
+    let bad = session.handle(
+        json!({"op":"project_batch","projectRef":reference,"args":{"operations":[
+            {"op":"block_set","args":{"pos":[0,64,0],"block":{"name":"minecraft:stone"}}},
+            {"op":"block_set","args":{"pos":[0,2048,0],"block":{"name":"minecraft:stone"}}}
+        ]}}),
+    );
+    assert_eq!(bad["ok"], false);
+    assert!(bad.get("project").is_none());
+    assert!(session.project.is_none());
+    assert_eq!(
+        session.handle(json!({"op":"project_stats","projectRef":reference}))["ok"],
+        false
+    );
+    assert_eq!(
+        session.handle(json!({"op":"project_stats","project":project()}))["result"]["blockCount"],
+        0
+    );
+    let malformed: Value = serde_json::from_slice(&session.run_bytes(b"not json")).unwrap();
+    assert_eq!(malformed["ok"], false);
+    assert!(session.project.is_none());
+}

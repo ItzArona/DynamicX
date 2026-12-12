@@ -8,12 +8,14 @@ import { javaNbtEdit } from "./java-edit.js";
 import { Worker } from "node:worker_threads";
 import { embedded, embeddedAsset } from "./runtime.js";
 import { wasmWorkerSource } from "./wasm-worker.js";
+import { isDeepStrictEqual } from "node:util";
 
 export interface EngineResult {
   ok: boolean;
   result?: any;
   project?: Project;
   error?: string;
+  cache?: { id: string; updatedAt: string };
 }
 interface PendingCall {
   resolve: (x: EngineResult) => void;
@@ -27,6 +29,8 @@ interface EngineInstance {
   transport: EngineTransport;
   pending: Map<string, PendingCall>;
   stopped: boolean;
+  generation: number;
+  cachedProject?: Project;
 }
 
 export const MAX_ENGINE_REQUEST_BYTES = 128 * 1024 * 1024;
@@ -65,8 +69,8 @@ export class Engine {
   private stop(instance: EngineInstance, error: Error) {
     if (instance.stopped) return;
     instance.stopped = true;
-    // Detach before rejecting: the next promise continuation may immediately retry.
-    // Late events can only reach this instance's requests, never a replacement's.
+    instance.cachedProject = undefined;
+    // Detach before rejecting; stale transport events cannot reach a replacement.
     if (this.instance === instance) this.instance = undefined;
     for (const task of instance.pending.values()) {
       clearTimeout(task.timer);
@@ -111,6 +115,7 @@ export class Engine {
       transport,
       pending: new Map(),
       stopped: false,
+      generation: 0,
     };
     this.instance = instance;
     const fail = (error: Error) => this.stop(instance, error);
@@ -201,13 +206,41 @@ export class Engine {
     args: Record<string, any> = {}
   ): Promise<EngineResult> {
     const id = randomUUID();
-    const payload = engineJson({ id, op, project, args }) + "\n";
+    const current = this.instance;
+    const cached = current?.cachedProject;
+    // Revisions alone are not immutable for direct callers. Compare against our
+    // owned snapshot, including NBT, before omitting any project bytes. A commit
+    // may change only updatedAt; rebind that revision through a small header.
+    const useCache =
+      project &&
+      op !== "ping" &&
+      cached &&
+      current!.pending.size === 0 &&
+      project.id === cached.id &&
+      typeof project.updatedAt === "string" &&
+      isDeepStrictEqual({ ...project, updatedAt: cached.updatedAt }, cached);
+    const payload =
+      engineJson(
+        useCache
+          ? {
+              id,
+              op,
+              projectRef: { id: cached.id, updatedAt: cached.updatedAt },
+              projectUpdatedAt: project.updatedAt,
+              args,
+            }
+          : { id, op, project, args }
+      ) + "\n";
     if (Buffer.byteLength(payload) > MAX_ENGINE_REQUEST_BYTES)
       throw new Error("Engine request exceeds 128 MiB");
     if (project && isJava(project.version)) {
-      if (op === "export_structure")
+      if (op === "export_structure") {
+        // Local codecs still require the complete depth/size guard on cache hits.
+        assertProjectFitsEngine(project);
         return { ok: true, result: exportJavaStructure(project, args) };
+      }
       if (op === "import_structure") {
+        assertProjectFitsEngine(project);
         const response = importJavaStructure(project, args);
         assertProjectFitsEngine(response.project);
         const validation = await this.call(
@@ -233,6 +266,16 @@ export class Engine {
         );
     }
     const instance = this.instance ?? this.start();
+    const hasProject = project && op !== "ping";
+    const generation = hasProject ? ++instance.generation : instance.generation;
+    const snapshot: Project | undefined = hasProject
+      ? useCache
+        ? { ...cached, updatedAt: project.updatedAt }
+        : JSON.parse(payload).project
+      : undefined;
+    // Concurrent callers fall back to full snapshots, and only the latest
+    // project request may populate the host cache. No global serialization lock.
+    if (hasProject) instance.cachedProject = undefined;
     const answer = await new Promise<EngineResult>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (instance.pending.has(id))
@@ -250,8 +293,29 @@ export class Engine {
         this.stop(instance, e as Error);
       }
     });
-    if (!answer.ok) throw new Error(answer.error || "Engine operation failed");
-    if (answer.project) assertProjectFitsEngine(answer.project);
+    try {
+      if (!answer.ok)
+        throw new Error(answer.error || "Engine operation failed");
+      if (answer.project) assertProjectFitsEngine(answer.project);
+      const next = answer.project ?? snapshot;
+      if (
+        hasProject &&
+        !instance.stopped &&
+        generation === instance.generation &&
+        next &&
+        answer.cache?.id === next.id &&
+        answer.cache.updatedAt === next.updatedAt
+      ) {
+        instance.cachedProject = answer.project
+          ? structuredClone(answer.project)
+          : next;
+      }
+    } catch (error) {
+      instance.cachedProject = undefined;
+      throw error;
+    }
+    // Cache acknowledgements are an internal transport detail, not public API.
+    delete answer.cache;
     return answer;
   }
   close() {

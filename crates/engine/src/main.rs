@@ -4,10 +4,10 @@ fn main() {
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
+    let mut session = dynamicx_engine::Session::default();
     loop {
         let mut bytes = Vec::new();
-        // Keep the input cap independent of JSON parsing. An oversized line still needs
-        // draining through its newline, or its tail would become the next request.
+        // Drain oversized frames so their tails cannot become a subsequent request.
         let mut oversized = false;
         loop {
             let buf = match reader.fill_buf() {
@@ -34,9 +34,10 @@ fn main() {
             break;
         }
         let response = if oversized {
+            session = dynamicx_engine::Session::default();
             br#"{"ok":false,"error":"request exceeds 128 MiB"}"#.to_vec()
         } else {
-            dynamicx_engine::run_bytes(&bytes)
+            session.run_bytes(&bytes)
         };
         if stdout.write_all(&response).is_err() {
             break;
