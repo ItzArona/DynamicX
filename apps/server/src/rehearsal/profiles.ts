@@ -32,6 +32,56 @@ export const MOCK_PROFILE: RuntimeProfile = Object.freeze({
   authoritative: false,
 });
 
+export function validateRuntimeProfile(
+  value: unknown
+): asserts value is RuntimeProfile {
+  const profile = value as RuntimeProfile;
+  if (profile?.kind === "mock") {
+    if (JSON.stringify(profile) !== JSON.stringify(MOCK_PROFILE))
+      throw new RehearsalError(
+        "profile_invalid",
+        "Legacy mock provenance mismatch"
+      );
+    return;
+  }
+  const artifact = (item: any) =>
+    !!item &&
+    typeof item.name === "string" &&
+    item.name.length > 0 &&
+    item.name.length <= 256 &&
+    typeof item.version === "string" &&
+    item.version.length > 0 &&
+    item.version.length <= 128 &&
+    typeof item.sha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(item.sha256) &&
+    Object.keys(item).sort().join(",") === "name,sha256,version";
+  if (
+    !profile ||
+    !["bedrock-ll", "java"].includes(profile.kind) ||
+    typeof profile.id !== "string" ||
+    !/^[A-Za-z0-9._-]{1,160}$/.test(profile.id) ||
+    !/^\d+\.\d+\.\d+(?:\.\d+)?$/.test(profile.gameVersion) ||
+    profile.digestScope !== "installed-artifacts" ||
+    !artifact(profile.runtime) ||
+    !artifact(profile.observer) ||
+    !artifact(profile.loader) ||
+    profile.installed !== true ||
+    profile.authoritative !== false ||
+    profile.capabilities?.recording !== true ||
+    profile.capabilities.replay !== false ||
+    profile.capabilities.realTime !== true ||
+    profile.capabilities.step !== false ||
+    Object.keys(profile.capabilities).sort().join(",") !==
+      "realTime,recording,replay,step" ||
+    Object.keys(profile).sort().join(",") !==
+      "authoritative,capabilities,digestScope,gameVersion,id,installed,kind,loader,observer,runtime"
+  )
+    throw new RehearsalError(
+      "profile_invalid",
+      "Invalid installed-runtime provenance"
+    );
+}
+
 export function resolveMockProfile(
   profileId: string,
   runnerKind: string
