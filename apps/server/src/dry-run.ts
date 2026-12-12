@@ -103,16 +103,31 @@ export async function inspectDryRun(
         : typeof offset === "number"
         ? offset
         : event.tick;
-    // Unknown block types stay unknown: assertions and raw NBT output are not full-state enumeration.
+    const scheduledOffset = sample.tickOffset ?? offset;
+    const phase =
+      typeof scheduledOffset === "number"
+        ? scheduledOffset === 0
+          ? "initial"
+          : scheduledOffset >= Number(input.scenario.ticks)
+          ? "final"
+          : "intermediate"
+        : event.phase === "tick-boundary"
+        ? "intermediate"
+        : event.phase;
+    // Engine ticks are sampling times; receipt wall time is explicitly not a reconstructed sampling timestamp.
     trace.push({
       ...block,
       tick,
       runtimeTick,
+      tickOffset: sample.tickOffset,
+      actualTickOffset: sample.actualTickOffset,
+      receivedAt: block.receivedAt ?? sample.receivedAt ?? payload.receivedAt,
       pos: [block.x, block.y, block.z],
       block: block.typeName,
       states: block.states ?? block.state,
       event: "block_observation",
-      phase: event.phase,
+      eventSequence: event.sequence,
+      phase,
       source: payload.source,
     });
   };
@@ -134,6 +149,7 @@ export async function inspectDryRun(
             ? payload.succeeded
             : payload.success,
         event: "command",
+        eventSequence: event.sequence,
         message:
           payload.output ??
           payload.message ??
@@ -181,6 +197,7 @@ export async function inspectDryRun(
     traceTruncated: events.hasMore || run.recording.droppedEvents > 0,
     warnings: [
       "Actual dedicated-server execution; observation coverage is limited, not a passing test verdict.",
+      "Process and world-copy isolation only, not an OS security or outbound-network sandbox. Installed server code may access the host and network.",
       ...run.observationCompleteness.reasons,
     ],
     unsupported: [],

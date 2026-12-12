@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import type { AnySchema } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import { catalog } from "./catalog.js";
 import { LATEST_VERSION, targetInfo } from "./types.js";
 import { commandUsesEntities, requiresEntityPermission } from "./store.js";
@@ -54,7 +55,8 @@ export async function startMcp(
           .map((word) => word[0].toUpperCase() + word.slice(1))
           .join(" "),
         description: tool.description,
-        inputSchema: tool.schema.shape,
+        // Pass the complete object: rebuilding from shape silently drops strict unknown-key validation.
+        inputSchema: tool.schema as unknown as AnySchema,
         annotations: {
           readOnlyHint: tool.readOnly,
           destructiveHint: tool.destructive,
