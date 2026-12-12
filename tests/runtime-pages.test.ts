@@ -110,4 +110,19 @@ test("paginated inspect retains oversized block identity/phase and every raw evi
     createHash("sha256").update(bytes).digest("hex"),
     (block.evidenceReference as any).sha256
   );
+  await f.manager.close();
+  const restarted = await RehearsalManager.open({
+    dataRoot: f.dataRoot,
+    runner,
+    limits: { maxPageSize: 1 },
+  });
+  try {
+    const retained = await inspectDryRun(restarted, f.project.id, run.runId, {
+      afterSequence: Number(block.eventSequence) - 1,
+      limit: 1,
+    });
+    assert.deepEqual(retained.trace[0], block);
+  } finally {
+    await restarted.close();
+  }
 });
