@@ -2,7 +2,7 @@
 
 # DynamicX
 
-为 AI 提供 Minecraft Bedrock 与 Java（NeoForge / Forge）建造能力的本地 MCP 工具。Rust 引擎负责几何、地形与 NBT，TypeScript 服务提供 **57 个工具**，WebUI 用于官方材质预览、动画与逻辑回放、只读检查和人类标注。
+为 AI 提供 Minecraft Bedrock 与 Java（NeoForge / Forge）建造能力的本地 MCP 工具。Rust 引擎负责几何、地形与 NBT，TypeScript 服务通过 MCP 提供建造工具，完整清单以 `tools/list` 为准，WebUI 用于官方材质预览、动画与逻辑回放、只读检查和人类标注。
 
 单文件版本内嵌 Node.js、Rust WebAssembly 引擎和 WebUI，运行时无需另装 Node.js 或 Rust。资产采用 Brotli 压缩并校验 SHA-256，不加密或混淆代码。**默认构建不包含 Minecraft 官方材质；本机私有构建可通过 `--resource-config` 可选内嵌已授权资源包。**
 
@@ -83,7 +83,7 @@ Windows 的 `command` 使用 `dynamicx.exe` 绝对路径。路径与端口选项
 
 ## 文档
 
-[使用与资源](docs/USAGE.md) · [57 个 MCP 工具](docs/TOOLS.md) · [开发与测试](docs/DEVELOPMENT.md) · [单文件打包](docs/PACKAGING.md) · [架构与协议](docs/ARCHITECTURE.md) · [真实运行时预演计划](docs/REHEARSAL_PLAN.md) · [预演实施进度](docs/REHEARSAL_PROGRESS.md)
+[使用与资源](docs/USAGE.md) · [MCP 工具](docs/TOOLS.md) · [开发与测试](docs/DEVELOPMENT.md) · [单文件打包](docs/PACKAGING.md) · [架构与协议](docs/ARCHITECTURE.md) · [真实运行时预演计划](docs/REHEARSAL_PLAN.md) · [预演实施进度](docs/REHEARSAL_PROGRESS.md)
 
 Mojang / Microsoft 的原版资源不随源码、公开构建产物或世界导出分发；本机私有 `--resource-config` 内嵌资源不授予再分发许可；用户显式启用的 Addon 按其授权随世界打包。本项目不是 Mojang 或 Microsoft 官方产品。
 

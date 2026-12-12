@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { injectAndroidSea } from './inject-android-sea.mjs';
 import { generateLegalNotices } from './legal-notices.mjs';
 import { packPayload, openPayload, PAYLOAD_FORMAT } from './protection/payload.mjs';
-import { stripWasmCustomSections } from './protection/wasm.mjs';
+import { validateCompiledWasm } from './protection/wasm.mjs';
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const flags=process.argv.slice(2);if(flags.length&&!(flags.length===2&&flags[0]==='--resource-config'))throw new Error('Usage: build-binary.mjs [--resource-config config.json]');
 const out = join(root, 'dist'), work = join(root, 'target/sea'), web = join(root, 'apps/web/dist');
@@ -22,7 +22,7 @@ await mkdir(work, { recursive: true });
 await mkdir(out, { recursive: true });
 const legal = await generateLegalNotices(root, work);
 const files = new Map([
-  ['engine.wasm', stripWasmCustomSections(await readFile(join(resolve(root,process.env.CARGO_TARGET_DIR||'target'), 'wasm32-unknown-unknown/release/dynamicx_engine.wasm')))],
+  ['engine.wasm', validateCompiledWasm(await readFile(join(resolve(root,process.env.CARGO_TARGET_DIR||'target'), 'wasm32-unknown-unknown/release/dynamicx_engine.wasm')))],
   ['legal/LICENSE', legal.license], ['legal/THIRD-PARTY-NOTICES.txt', legal.notices],
 ]);
 async function collect(directory) {
@@ -77,7 +77,7 @@ try {
     name: 'DynamicX', version: JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version,
     platform: process.platform, arch: process.arch, node: process.version, bytes: bytes.length, sha256: sum,
     engine: 'Rust WebAssembly', embeddedAssets: files.size, resources: resourceInfo || null,
-    packaging: { format: PAYLOAD_FORMAT, compression: 'Brotli', integrity: 'SHA-256', encryption: false, signature: false, javascript: 'minified', wasm: 'custom-sections-stripped', sourceMaps: false },
+    packaging: { format: PAYLOAD_FORMAT, compression: 'Brotli', integrity: 'SHA-256', encryption: false, signature: false, javascript: 'minified', wasm: 'exact-compiled', sourceMaps: false },
   };
   await writeFile(join(out, 'build-info.json'), JSON.stringify(manifest, null, 2) + '\n');
   console.log(`Built ${executable} (${(bytes.length / 1024 / 1024).toFixed(1)} MiB); Brotli-compressed runtime, engine, WebUI and legal notices embedded with SHA-256 integrity checks.`);

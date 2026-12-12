@@ -51,7 +51,7 @@ npm run build:binary
 npm run test:binary
 ```
 
-`test:binary` 仅复制可执行文件到临时目录，从无关工作目录启动 MCP 和内嵌 WebUI，并检查 57 个工具、编辑、导出、数据目录和整目录搬迁；若 `dist/build-info.json` 声明内嵌了 `--resource-config` 资源包，还会在无外部资源目录的独立沙盒中验证冷启动自动解包与目标版本材质加载。该检查能发现对源码、node_modules 或外部引擎文件的意外依赖。平台构建差异见[打包文档](PACKAGING.md)。
+`test:binary` 仅复制可执行文件到临时目录，从无关工作目录启动 MCP 和内嵌 WebUI，并检查关键工具（包括 `dry_run_cancel`）存在、工具名唯一且提供对象 schema，以及编辑、导出、数据目录和整目录搬迁；不将工具总数写死。若 `dist/build-info.json` 声明内嵌了 `--resource-config` 资源包，还会在无外部资源目录的独立沙盒中验证冷启动自动解包与目标版本材质加载。该检查能发现对源码、node_modules 或外部引擎文件的意外依赖。平台构建差异见[打包文档](PACKAGING.md)。
 
 ## 浏览器与游戏验收
 
@@ -104,7 +104,7 @@ Wasm ABI 和内存边界见 [crates/engine/WASM.md](../crates/engine/WASM.md)。
 
 ## 维护许可与压缩封装
 
-DynamicX 自有部分采用保留所有权利声明，见 [LICENSE](../LICENSE)；第三方组件保持各自许可。新增或更新依赖时，检查构建生成的 `THIRD-PARTY-NOTICES.txt`，确认内嵌 `--licenses` 输出与归档中的两份法律文件完整。服务、启动器与浏览器 JavaScript 只做常规 bundle 压缩，不加密或混淆。Wasm 为减小体积会剥离自定义节，包括名称、调试信息和 producers 元数据。第三方版权与许可证正文独立保留，压缩和剥离不能替代这些许可要求。
+DynamicX 自有部分采用保留所有权利声明，见 [LICENSE](../LICENSE)；第三方组件保持各自许可。新增或更新依赖时，检查构建生成的 `THIRD-PARTY-NOTICES.txt`，确认内嵌 `--licenses` 输出与归档中的两份法律文件完整。服务、启动器与浏览器 JavaScript 只做常规 bundle 压缩，不加密或混淆。Wasm 保持编译产物原始字节，包括自定义节和元数据；打包前执行 `WebAssembly.validate`，并校验归档往返字节和 SHA-256。第三方版权与许可证正文独立保留，压缩不能替代这些许可要求。
 
 Brotli 归档、SHA-256 校验及大小上限的范围见 [PACKAGING.md](PACKAGING.md)。修改相关代码时，注释应解释载荷格式、校验顺序和失败边界，不能将内嵌摘要描述为发行人身份认证或代码保密。修改归档访问器时必须保留 `get(name)` 返回 `Buffer` 副本的合同。
 

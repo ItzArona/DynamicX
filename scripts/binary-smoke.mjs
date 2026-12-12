@@ -90,7 +90,7 @@ try{
   assert.deepEqual(await readdir(damagedDir),[filename],'Tampered executable must not create data');
   assert.deepEqual(await readdir(before),[filename],'Packaging checks must not create data');
   const buildInfo=JSON.parse(await readFile(join(root,'dist','build-info.json'),'utf8')),bundledTargets=buildInfo.resources?.targets||[];
-  assert.deepEqual(buildInfo.packaging,{format:2,compression:'Brotli',integrity:'SHA-256',encryption:false,signature:false,javascript:'minified',wasm:'custom-sections-stripped',sourceMaps:false});
+  assert.deepEqual(buildInfo.packaging,{format:2,compression:'Brotli',integrity:'SHA-256',encryption:false,signature:false,javascript:'minified',wasm:'exact-compiled',sourceMaps:false});
   assert.equal(buildInfo.protection,undefined);
   if(bundledTargets.length){
     const standalone=join(sandbox,'standalone');await mkdir(standalone);
@@ -114,7 +114,10 @@ try{
   const port=await freePort();let {client,base}=await start(before,port);
   const status=await(await get(base,'/api/status')).json();
   assert.equal(status.name,'dynamicx');assert.equal(status.version,version);assert.equal(status.embedded,true);assert.equal(status.data,join(before,'.dynamicx'));
-  assert.equal((await client.listTools()).tools.length,57);
+  const tools=(await client.listTools()).tools,toolNames=new Set(tools.map(tool=>tool.name));
+  assert.equal(toolNames.size,tools.length,'MCP tool names must be unique');
+  assert(tools.every(tool=>tool.inputSchema.type==='object'),'MCP tools must expose object schemas');
+  for(const name of ['project_create','project_stats','project_validate','shape_box','block_set','nbt_container','export_structure','export_world','asset_library','reference_image','resource_block','dry_run','dry_run_inspect','dry_run_cancel'])assert(toolNames.has(name),`Missing MCP tool: ${name}`);
 
   assert((await client.readResource({uri:'dynamicx://guide'})).contents.length>0);
   const html=await(await get(base,'/')).text();assert.match(html,/<title>DynamicX/);
@@ -158,6 +161,6 @@ try{
   assert.deepEqual(await readdir(cwd),[],'Changing CWD must not relocate application data');
   const written=await files(join(after,'.dynamicx'));
   assert(written.length>0);assert(!written.some(path=>/\.(wasm|[cm]?js|html|node|exe)$/i.test(path)),'Embedded runtime, engine and UI must not be extracted');
-  console.log(JSON.stringify({passed:true,platform:process.platform,arch:process.arch,version,checks:['single executable','embedded UI and logo','MCP 57 tools','Rust Wasm edits and NBT','structure and LevelDB world export','executable-relative data','whole-directory move','shared version resources','persistent assets and references','no runtime extraction','complete embedded license notices','rejected payload tampering','standard NODE_OPTIONS diagnostics supported',...(bundledTargets.length?['embedded resource bundle cold start'] : [])],resources:bundledTargets.length?{syntheticFixtures:true,bundledTargets}:'synthetic test fixtures only'},null,2));
+  console.log(JSON.stringify({passed:true,platform:process.platform,arch:process.arch,version,toolCount:tools.length,checks:['single executable','embedded UI and logo','MCP tools including dry_run_cancel','Rust Wasm edits and NBT','structure and LevelDB world export','executable-relative data','whole-directory move','shared version resources','persistent assets and references','no runtime extraction','complete embedded license notices','rejected payload tampering','standard NODE_OPTIONS diagnostics supported',...(bundledTargets.length?['embedded resource bundle cold start'] : [])],resources:bundledTargets.length?{syntheticFixtures:true,bundledTargets}:'synthetic test fixtures only'},null,2));
 }catch(error){console.error(logs);console.error(error);process.exitCode=1;}
 finally{await stop();await rm(sandbox,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
