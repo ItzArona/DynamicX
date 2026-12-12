@@ -4,7 +4,7 @@
 
 为 AI 提供 Minecraft Bedrock 与 Java（NeoForge / Forge）建造能力的本地 MCP 工具。Rust 引擎负责几何、地形与 NBT，TypeScript 服务提供 **57 个工具**，WebUI 用于官方材质预览、动画与逻辑回放、只读检查和人类标注。
 
-单文件版本内嵌 Node.js、Rust WebAssembly 引擎和 WebUI，运行时无需另装 Node.js 或 Rust。**默认构建不包含 Minecraft 官方材质；本机私有构建可通过 `--resource-config` 可选内嵌已授权资源包。**
+单文件版本内嵌 Node.js、Rust WebAssembly 引擎和 WebUI，运行时无需另装 Node.js 或 Rust。资产采用 Brotli 压缩并校验 SHA-256，不加密或混淆代码。**默认构建不包含 Minecraft 官方材质；本机私有构建可通过 `--resource-config` 可选内嵌已授权资源包。**
 
 ## 启动
 

@@ -8,14 +8,8 @@ import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { injectAndroidSea } from './inject-android-sea.mjs';
 import { generateLegalNotices } from './legal-notices.mjs';
-import { sealPayload, openPayload } from './protection/payload.mjs';
+import { packPayload, openPayload, PAYLOAD_FORMAT } from './protection/payload.mjs';
 import { stripWasmCustomSections } from './protection/wasm.mjs';
-import { obfuscate } from './protection/obfuscate.mjs';
-
-const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
-// Earlier SEA implementations ignore execArgvExtension, allowing preloads to run
-// before the authenticated loader can reject them.
-if (nodeMajor < 24 || (nodeMajor === 24 && nodeMinor < 7)) throw new Error('Protected builds require Node.js 24.7.0 or newer');
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const flags=process.argv.slice(2);if(flags.length&&!(flags.length===2&&flags[0]==='--resource-config'))throw new Error('Usage: build-binary.mjs [--resource-config config.json]');
 const out = join(root, 'dist'), work = join(root, 'target/sea'), web = join(root, 'apps/web/dist');
@@ -38,13 +32,8 @@ async function collect(directory) {
     if (!entry.isFile()) throw new Error(`Unexpected WebUI asset: ${file}`);
     const name = 'web/' + relative(web, file).split(sep).join('/');
     if (/\.map$/i.test(name)) throw new Error(`Source maps must not be packaged: ${name}`);
-    let bytes = await readFile(file);
-    if (name.endsWith('.js')) {
-      if (/(?:\/\/[#@]|\/\*[#@])\s*sourceMappingURL/.test(bytes.toString('utf8'))) throw new Error(`Unexpected source map reference: ${name}`);
-      // Three.js is already minified. Keep its render loop out of the additional
-      // transformation; first-party UI and protocol code receive obfuscation.
-      if (!/^web\/assets\/three-[^/]+\.js$/.test(name)) bytes = Buffer.from(obfuscate(bytes.toString('utf8'), 'browser-no-eval'));
-    }
+    const bytes = await readFile(file);
+    if (name.endsWith('.js') && /(?:\/\/[#@]|\/\*[#@])\s*sourceMappingURL/.test(bytes.toString('utf8'))) throw new Error(`Unexpected source map reference: ${name}`);
     files.set(name, bytes);
   }
 }
@@ -54,21 +43,18 @@ if(flags.length){const bundle=await collectResourceBundle(resolve(flags[1]));fil
 if (!files.has('web/index.html')) throw new Error('Build the WebUI before packaging');
 const settings = { bundle: true, platform: 'node', mainFields: ['module', 'main'], target: 'node24', format: 'cjs', minify: true, legalComments: 'eof', write: false };
 const application = await build({ ...settings, entryPoints: [join(root, 'apps/server/src/index.ts')], define: { 'import.meta.url': '"file:///dynamicx/embedded/index.js"' } });
-files.set('app.cjs', Buffer.from(obfuscate(application.outputFiles[0].text)));
-const sealed = sealPayload(files);
-if (openPayload(sealed.payload, sealed).size !== files.size) throw new Error('Payload verification failed before injection');
+files.set('app.cjs', Buffer.from(application.outputFiles[0].text));
+const archive = packPayload(files);
+const verified = openPayload(archive.payload, archive);
+for (const [name, bytes] of files) if (!verified.get(name)?.equals(bytes)) throw new Error(`Payload verification failed before injection: ${name}`);
 const packed = join(work, 'dynamicx.payload'), bootstrap = join(work, 'bootstrap.cjs');
-await writeFile(packed, sealed.payload);
+await writeFile(packed, archive.payload);
 const loader = await build({ ...settings, entryPoints: [join(root, 'scripts/protection/bootstrap.mjs')], define: {
-  DYNAMICX_PAYLOAD_KEY: JSON.stringify(sealed.key.toString('base64')),
-  DYNAMICX_PAYLOAD_PUBLIC_KEY: JSON.stringify(sealed.publicKey.toString('base64')),
-  DYNAMICX_PAYLOAD_SHA256: JSON.stringify(sealed.sha256),
+  DYNAMICX_PAYLOAD_SHA256: JSON.stringify(archive.sha256),
 } });
-await writeFile(bootstrap, obfuscate(loader.outputFiles[0].text));
+await writeFile(bootstrap, loader.outputFiles[0].text);
 const blob = join(work, 'dynamicx.blob'), config = join(work, 'sea.json');
-// Node must ignore NODE_OPTIONS before loading any JavaScript; checking it inside
-// the application is too late to prevent preload or inspector injection.
-await writeFile(config, JSON.stringify({ main: bootstrap, output: blob, disableExperimentalSEAWarning: true, useSnapshot: false, useCodeCache: false, execArgv: process.platform === 'win32' ? [] : ['--disable-sigusr1'], execArgvExtension: 'none', assets: { 'dynamicx.payload': packed } }, null, 2));
+await writeFile(config, JSON.stringify({ main: bootstrap, output: blob, disableExperimentalSEAWarning: true, useSnapshot: false, useCodeCache: false, assets: { 'dynamicx.payload': packed } }, null, 2));
 run(process.execPath, ['--experimental-sea-config', config]);
 const filename = process.platform === 'win32' ? 'dynamicx.exe' : 'dynamicx';
 const executable = join(out, filename), staged = join(out, `.building-${process.pid}-${filename}`);
@@ -91,10 +77,10 @@ try {
     name: 'DynamicX', version: JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version,
     platform: process.platform, arch: process.arch, node: process.version, bytes: bytes.length, sha256: sum,
     engine: 'Rust WebAssembly', embeddedAssets: files.size, resources: resourceInfo || null,
-    protection: { format: 1, encryption: 'AES-256-GCM', signature: 'Ed25519', javascript: 'obfuscated', wasm: 'custom-sections-stripped', sourceMaps: false },
+    packaging: { format: PAYLOAD_FORMAT, compression: 'Brotli', integrity: 'SHA-256', encryption: false, signature: false, javascript: 'minified', wasm: 'custom-sections-stripped', sourceMaps: false },
   };
   await writeFile(join(out, 'build-info.json'), JSON.stringify(manifest, null, 2) + '\n');
-  console.log(`Built ${executable} (${(bytes.length / 1024 / 1024).toFixed(1)} MiB); protected runtime, engine and WebUI embedded.`);
+  console.log(`Built ${executable} (${(bytes.length / 1024 / 1024).toFixed(1)} MiB); Brotli-compressed runtime, engine, WebUI and legal notices embedded with SHA-256 integrity checks.`);
 } finally {
   await rm(staged, { force: true });
 }

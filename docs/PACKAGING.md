@@ -24,7 +24,7 @@ npm run test:binary
 | -------------------------------------- | ------------------------------------------------- |
 | `dist/dynamicx` 或 `dist/dynamicx.exe` | 平台可执行文件                                    |
 | 对应的 `.sha256`                       | 可执行文件 SHA-256                                |
-| `dist/build-info.json`                 | 版本、平台、架构、Node 版本、大小、摘要和保护格式 |
+| `dist/build-info.json`                 | 版本、平台、架构、Node 版本、大小、摘要和封装格式 |
 | `dist/LICENSE`                         | DynamicX 自有代码与素材的保留所有权利声明         |
 | `dist/THIRD-PARTY-NOTICES.txt`         | 随产物提供的第三方版权与许可证正文                |
 
@@ -34,40 +34,40 @@ npm run test:binary
 node scripts/build-binary.mjs --resource-config ./local-resources.json
 ```
 
-配置文件必须显式声明 `"acknowledgeAssetLicenses": true` 并提供 1..5 个受支持目标的 `packs`（`edition`、`version`、`path`）。打包器按文件内容 SHA-256 去重，仅收录白名单静态模型/纹理/定义文件（拒绝 `.class`、JAR 可执行代码与符号链接），压缩包上限 96 MiB、唯一原始字节上限 256 MiB，并以 `resources/bundle.zip` 封入受保护载荷，`build-info.json` 的 `resources` 字段记录目标与统计信息（默认构建为 `null`）。运行时首次启动在 `<data>/bundled-resources/<sha256>` 验证摘要后并发解包并自动注册尚未就绪的目标版本。**此确认仅用于构建者自持资源的私有打包，不授予任何 Minecraft / Mojang 素材再分发权利。**
+配置文件必须显式声明 `"acknowledgeAssetLicenses": true` 并提供 1..5 个受支持目标的 `packs`（`edition`、`version`、`path`）。打包器按文件内容 SHA-256 去重，仅收录白名单静态模型/纹理/定义文件（拒绝 `.class`、JAR 可执行代码与符号链接），压缩包上限 96 MiB、唯一原始字节上限 256 MiB，并以 `resources/bundle.zip` 封入压缩载荷，`build-info.json` 的 `resources` 字段记录目标与统计信息（默认构建为 `null`）。运行时首次启动在 `<data>/bundled-resources/<sha256>` 验证摘要后并发解包并自动注册尚未就绪的目标版本。**此确认仅用于构建者自持资源的私有打包，不授予任何 Minecraft / Mojang 素材再分发权利。**
 
 若本机已有运行中的 `dynamicx-engine` 锁住默认 `target/`，可指定独立 `CARGO_TARGET_DIR`（如 `target/batch-qa`）构建 Wasm 与运行打包脚本。
 
 对同一个目录的 `build:binary` 应串行运行；不同操作系统 / 架构应使用各自原生运行环境。CI 不通过给构建脚本传平台名称来假装交叉编译。
 
-## 打包保护与信任边界
+## 压缩封装与完整性边界
 
-单文件构建对应用载荷使用 **AES-256-GCM** 加密，在运行时内存中解包并检查完整性。每次构建生成一对临时 **Ed25519** 密钥，对载荷签名并检查摘要；签名私钥只在构建进程内存中使用，不写入产物、构建目录或 CI artifact。需要解密的数据和密钥材料随可执行文件分发，因此有能力分析或控制本机进程的人仍可提取它们。
+单文件构建将 `app.cjs`、`engine.wasm`、`web/` 和 `legal/` 资产封入 **Brotli 压缩的公开归档**，启动时在内存中解包。载荷整体及每个资产使用 **SHA-256** 检查字节一致性；解包同时验证资产名称、重复条目、大小、文件数量和展开上限，不将运行时代码提取到磁盘。`Symbol.for('dynamicx.payload')` 的 `get(name)` 始终返回独立 `Buffer` 副本，包括应用 bundle、引擎、WebUI 和法律文件。
 
-构建阶段混淆 DynamicX 服务 bundle、启动 bootstrap 和浏览器 JavaScript bundle，其中打包进来的 npm 依赖也会一起混淆；独立的 Three.js vendor chunk 仅压缩。Wasm 会剥离全部自定义节，包括名称、调试信息和 producers 元数据；产物不包含 source maps。第三方版权与许可证正文独立保留。网页执行仍需要向本机浏览器提供 JavaScript；混淆不使浏览器代码成为不可获取的数据。Wasm 自定义节剥离不等于隐藏其指令或接口。
+构建只进行常规 JavaScript bundle 压缩，不加密代码、不生成临时签名或随机密钥、不做 JavaScript 混淆。Wasm 自定义节剥离用于减小名称和调试元数据体积，不隐藏其指令或接口；产物不包含 source maps。相同输入的资产归档可重复生成，但完整可执行文件是否逐字节相同仍取决于 Node、平台注入器和签名工具。
 
-SEA 配置使用 `execArgvExtension: 'none'`，不接受通过 `NODE_OPTIONS` 注入运行参数；单文件启动同时拒绝 inspector 调试参数。Unix 分发产物还通过 `--disable-sigusr1` 关闭 Node 的 `SIGUSR1` 调试挂钩，并处理该信号以保持服务运行。这些限制只作用于分发产物，源码开发仍可正常调试。维护启动校验时应保留这一区分，避免影响开发者定位问题。
+分发产物不额外禁止 inspector、`NODE_OPTIONS` 或 Unix 调试信号，遵循 Node SEA 的正常诊断行为。能控制本机进程或可执行文件的人也能读取和修改代码；SHA-256 不是发行人身份签名或防篡改信任根。macOS 为满足平台加载要求保留 ad-hoc 代码签名，它不代表 Apple 公证。归档和可执行文件的 SHA-256 只用于核对字节一致性，不能单独证明发布来源。
 
-这些保护提高直接分析和修改载荷的成本，并能发现受校验内容的变化；**它们不是发行人身份代码签名，也不是强许可证认证或不可破解保证**。内嵌解密密钥与校验逻辑本身可以被提取或修改，攻击者控制整个可执行文件后也能替换信任链。每次构建的临时签名不证明发行人身份；macOS 临时签名同样不代替 Apple 公证。归档和可执行文件的 SHA-256 用于核对字节一致性，不能单独证明发布来源。
+封装不引入在线激活、联网授权、设备绑定或许可服务器，也不加密用户项目。IPC 认证、路径校验及资源大小限制是独立的安全边界，不能随代码混淆一起移除。
 
-保护不引入在线激活、联网授权、设备绑定或许可服务器，也不加密用户项目来控制其使用。每次构建使用随机保护材料，因此不应预期两次构建逐字节相同。
-
-`build-info.json` 记录以下保护格式，CI 在归档前核对它：
+`build-info.json` 记录以下封装格式，CI 在归档前核对它：
 
 ```json
 {
-  "protection": {
-    "format": 1,
-    "encryption": "AES-256-GCM",
-    "signature": "Ed25519",
-    "javascript": "obfuscated",
+  "packaging": {
+    "format": 2,
+    "compression": "Brotli",
+    "integrity": "SHA-256",
+    "encryption": false,
+    "signature": false,
+    "javascript": "minified",
     "wasm": "custom-sections-stripped",
     "sourceMaps": false
   }
 }
 ```
 
-`dynamicx --licenses` 输出内嵌的 DynamicX `LICENSE` 与 `THIRD-PARTY-NOTICES.txt` 正文，不依赖旁边的文档文件。归档仍附带这两份文本，便于维护者在不启动程序时检查。版权保留声明仅适用于 DynamicX 自有部分，第三方许可各自有效；混淆和加密不能取代第三方许可要求。修改依赖或打包方式时，需要同步核对内嵌许可与归档副本。
+`dynamicx --licenses` 输出内嵌的 DynamicX `LICENSE` 与 `THIRD-PARTY-NOTICES.txt` 正文，不依赖旁边的文档文件。归档仍附带这两份文本，便于维护者在不启动程序时检查。版权保留声明仅适用于 DynamicX 自有部分，第三方许可各自有效；压缩封装和元数据剥离不能替代第三方许可要求。修改依赖或打包方式时，需要同步核对内嵌许可与归档副本。
 
 ## 平台矩阵
 
@@ -83,7 +83,7 @@ SEA 配置使用 `execArgvExtension: 'none'`，不接受通过 `NODE_OPTIONS` �
 
 ## Termux 的 Wasm 路径
 
-Termux 提供的 Rust 可能没有 rustup 预编译 Wasm 标准库。`scripts/build-wasm.mjs` 会尝试可用 target；缺失时从官方 `rust-src` 下载与当前编译器匹配的源码并验证发布的 SHA-256，将源码和中间产物放入 `target/wasm-build/`，再本地构建标准库。
+Termux 提供的 Rust 可能没有 rustup 预编译 Wasm 标准库。`scripts/build-wasm.mjs` 会尝试可用 target；缺失时从官方 `rust-src` 下载与当前编译器匹配的源码并验证发布的 SHA-256，将源码和中间产物放入 `target/wasm-build/`，再以 `--locked` 本地构建标准库。nightly / beta 缓存键包含编译器日期，避免跨工具链复用同名归档或已解包的源码。
 
 该过程可能需要网络、`tar` 的 xz 支持和 `wasm-ld`。已有匹配源码可用 `DYNAMICX_RUST_SRC=/absolute/path/to/rust/library` 指定。脚本不写系统 Rust sysroot，也不改 HOME。详细约定见 [WASM.md](../crates/engine/WASM.md)。
 
@@ -100,7 +100,7 @@ Android 专用注入器保留 ELF 布局并处理 Bionic 加载器差异，只�
 
 [ci.yml](../.github/workflows/ci.yml) 在 PR 和分支提交中运行 Rust 格式、Clippy、测试，以及 npm 类型检查和无官方素材的 `test:ci`。
 
-[build.yml](../.github/workflows/build.yml) 在各原生 runner 使用 Node 24、Rust stable、Wasm target 与 `rust-src`，依次运行 `npm ci`、`npm run build:binary`、`npm run test:binary`。成功后核对可执行文件摘要、保护格式和两份许可正文，将可执行文件、`.sha256`、`build-info.json`、`LICENSE`、`THIRD-PARTY-NOTICES.txt` 打成平台归档并上传 artifact，归档也提供 SHA-256。
+[build.yml](../.github/workflows/build.yml) 在各原生 runner 使用 Node 24、Rust stable、Wasm target 与 `rust-src`，依次运行 `npm ci`、`npm run build:binary`、`npm run test:binary`。成功后核对可执行文件摘要、封装格式和两份许可正文，将可执行文件、`.sha256`、`build-info.json`、`LICENSE`、`THIRD-PARTY-NOTICES.txt` 打成平台归档并上传 artifact，归档也提供 SHA-256。
 
 普通提交与手动运行只生成 artifacts。推送与 `package.json` 版本一致的 `v*` 标签时，所有矩阵构建成功后才进入 release job；它将归档与归档校验文件作为 Release 附件。
 

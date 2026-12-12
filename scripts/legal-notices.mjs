@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 
 
 const legalName=/^(?:licen[cs]es?|copying|notices?|copyright|unlicense|third[-_ ]?party[-_ ]?(?:licen[cs]es?|notices?))(?:$|[-_.])/i;
 // These build dependencies inject executable helpers/templates into shipped JS.
-const generatedCodePackages=new Set(['javascript-obfuscator','esbuild','vite']);
+const generatedCodePackages=new Set(['esbuild','vite']);
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 const portable=path=>path.split(sep).join('/');
 const text=bytes=>bytes.toString('utf8');
@@ -156,23 +156,29 @@ async function rustDependencies(root,cache,registryDirectories){
 }
 
 export function rustSourceArchive(version,platform=process.platform){
-  const component=`rust-src-${/^\d+\.\d+\.\d+$/.test(version.release)?version.release:version.release.includes('nightly')?'nightly':'beta'}`;
-  const base=/^\d+\.\d+\.\d+$/.test(version.release)?'https://static.rust-lang.org/dist':`https://static.rust-lang.org/dist/${version.date}`;
-  // Windows' bundled tar can stall on Rust's xz archives. The official gzip
-  // distribution has its own checksum and needs only tar's built-in gzip support.
+  const stable=/^\d+\.\d+\.\d+$/.test(version.release||'');
+  const channel=/^\d+\.\d+\.\d+-(nightly|beta)(?:[.-][\w.-]+)?$/.exec(version.release||'')?.[1];
+  if(!stable&&(!channel||!/^\d{4}-\d{2}-\d{2}$/.test(version.date||'')))throw new Error(`No official rust-src URL for ${version.release}; set DYNAMICX_RUST_SRC to matching sources.`);
+  const component=`rust-src-${stable?version.release:channel}`;
+  const base='https://static.rust-lang.org/dist'+(stable?'':`/${version.date}`);
+  // Nightly/beta archive names repeat across dates; neither archives nor extracted
+  // sources may share a cache entry across distinct toolchain releases.
+  const cacheKey=stable?component:`${component}-${version.date}`;
+  // Windows' bundled tar can stall on Rust's xz archives. Use official gzip there.
   const filename=component+(platform==='win32'?'.tar.gz':'.tar.xz');
-  return {component,filename,url:`${base}/${filename}`};
+  return {component,filename,url:`${base}/${filename}`,cacheKey};
 }
 async function rustSources(root,cache,targetDir,sysroot,version){
   const supplied=process.env.DYNAMICX_RUST_SRC?resolve(root,process.env.DYNAMICX_RUST_SRC):undefined;
-  const {component,filename,url}=rustSourceArchive(version);
-  const candidates=[supplied,join(sysroot,'lib/rustlib/src/rust/library'),join(targetDir,'wasm-build',component,'rust-src/lib/rustlib/src/rust/library')].filter(Boolean);
+  const {component,filename,url,cacheKey}=rustSourceArchive(version);
+  const candidates=[supplied,join(sysroot,'lib/rustlib/src/rust/library'),join(targetDir,'wasm-build',cacheKey,component,'rust-src/lib/rustlib/src/rust/library')].filter(Boolean);
   for(const library of candidates)if(existsSync(join(library,'core/Cargo.toml'))&&existsSync(join(library,'Cargo.lock')))return library;
   if(supplied)throw new Error('DYNAMICX_RUST_SRC does not contain the matching standard-library sources');
   const bytes=await download(cache,url,128*1024*1024);
   const expected=text(await download(cache,url+'.sha256')).trim().split(/\s+/)[0];
   if(!/^[a-f0-9]{64}$/.test(expected)||sha256(bytes)!==expected)throw new Error(`Official rust-src checksum mismatch for ${version.release}`);
-  const directory=await unpack(join(cache,'rust-src'),join(cache,'rust-src',filename),component,bytes);
+  const sourceCache=join(cache,'rust-src',cacheKey);
+  const directory=await unpack(sourceCache,join(sourceCache,filename),component,bytes);
   const library=join(directory,'rust-src/lib/rustlib/src/rust/library');
   if(!existsSync(join(library,'core/Cargo.toml'))||!existsSync(join(library,'Cargo.lock')))throw new Error('Official rust-src archive lacks standard-library sources');
   return library;

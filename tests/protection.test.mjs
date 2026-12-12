@@ -1,65 +1,82 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCipheriv, createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
-import { brotliCompressSync } from 'node:zlib';
-import { openPayload, sealPayload, PAYLOAD_MAGIC } from '../scripts/protection/payload.mjs';
+import { createHash } from 'node:crypto';
+import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
+import { createPayloadAccessor, openPayload, packPayload, PAYLOAD_FORMAT, PAYLOAD_MAGIC, PAYLOAD_LIMITS } from '../scripts/protection/payload.mjs';
 import { stripWasmCustomSections } from '../scripts/protection/wasm.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const files = () => new Map([['app.cjs', Buffer.from('module.exports = "测试";')], ['web/index.html', Buffer.from('<title>DynamicX</title>')]]);
+const files = () => new Map([
+  ['app.cjs', Buffer.from('module.exports = "test";')],
+  ['engine.wasm', Buffer.from('0061736d01000000', 'hex')],
+  ['web/index.html', Buffer.from('<title>DynamicX</title>')],
+  ['web/assets/app.js', Buffer.from('console.log("DynamicX");')],
+  ['legal/LICENSE', Buffer.from('Original project license')],
+  ['legal/THIRD-PARTY-NOTICES.txt', Buffer.from('Complete third-party notices')],
+]);
 
-// An independent producer exercises archive validation beyond the normal builder,
-// including authenticated but invalid contents that the builder would never emit.
+// An independent producer exercises validation of archives the builder would not emit.
 function envelope(archive) {
-  const key = randomBytes(32), nonce = randomBytes(12), pair = generateKeyPairSync('ed25519');
-  const cipher = createCipheriv('aes-256-gcm', key, nonce);
-  cipher.setAAD(PAYLOAD_MAGIC);
-  const encrypted = Buffer.concat([cipher.update(brotliCompressSync(Buffer.from(JSON.stringify(archive)))), cipher.final()]);
-  const prefix = Buffer.concat([PAYLOAD_MAGIC, nonce, cipher.getAuthTag()]);
-  const payload = Buffer.concat([prefix, sign(null, Buffer.concat([prefix, encrypted]), pair.privateKey), encrypted]);
-  return { payload, key, sha256: hash(payload), publicKey: pair.publicKey.export({ format: 'der', type: 'spki' }) };
+  const payload = Buffer.concat([PAYLOAD_MAGIC, brotliCompressSync(Buffer.from(JSON.stringify(archive)))]);
+  return { payload, sha256: hash(payload) };
 }
 const entry = (name = 'app.cjs') => ({ name, size: 1, data: 'YQ==', sha256: hash(Buffer.from('a')) });
 
-test('protected payload preserves bytes and randomizes each build', () => {
-  const first = sealPayload(files()), second = sealPayload(files());
+test('compressed payload preserves every asset and is deterministic without keys', () => {
+  const first = packPayload(files()), second = packPayload(new Map([...files()].reverse()));
   assert.deepEqual(openPayload(first.payload, first), files());
-  assert.notDeepEqual(first.payload, second.payload);
-  assert.equal(first.payload.includes(Buffer.from('module.exports')), false);
-  assert.equal('privateKey' in first, false);
+  assert.deepEqual(first, second);
+  assert.deepEqual(Object.keys(first).sort(), ['payload', 'sha256']);
+  const archive = JSON.parse(brotliDecompressSync(first.payload.subarray(PAYLOAD_MAGIC.length)));
+  assert.equal(archive.format, PAYLOAD_FORMAT);
+  assert.equal(Buffer.from(archive.files.find(value => value.name === 'app.cjs').data, 'base64').toString(), files().get('app.cjs').toString());
 });
 
-test('corruption, truncation, replaced digests and wrong keys fail authentication', () => {
-  const sealed = sealPayload(files());
-  for (const offset of [0, 8, 20, 36, sealed.payload.length - 1]) {
-    const payload = Buffer.from(sealed.payload);payload[offset] ^= 1;
-    assert.throws(() => openPayload(payload, sealed));
-    assert.throws(() => openPayload(payload, { ...sealed, sha256: hash(payload) }));
+test('asset accessor returns independent Buffer copies for app, engine, web and legal assets', () => {
+  const packed = packPayload(files());
+  const accessor = createPayloadAccessor(openPayload(packed.payload, packed));
+  assert(Object.isFrozen(accessor));
+  for (const [name, original] of files()) {
+    const first = accessor.get(name), second = accessor.get(name);
+    assert(Buffer.isBuffer(first));assert.deepEqual(first, original);assert.notEqual(first, second);
+    first.fill(0);
+    assert.deepEqual(accessor.get(name), original);
   }
-  for (const size of [0, 8, 99, sealed.payload.length - 1]) assert.throws(() => openPayload(sealed.payload.subarray(0, size), sealed));
-  assert.throws(() => openPayload(sealed.payload, { ...sealed, key: randomBytes(32) }));
-  assert.throws(() => openPayload(sealed.payload, { ...sealed, publicKey: sealPayload(files()).publicKey }));
+  assert.equal(accessor.get('missing'), undefined);
 });
 
-test('authenticated archives reject unsafe names, maps, duplicates and bad metadata', () => {
+test('corruption, truncation and missing or wrong SHA-256 digests fail verification', () => {
+  const packed = packPayload(files());
+  for (const offset of [0, PAYLOAD_MAGIC.length, Math.floor(packed.payload.length / 2), packed.payload.length - 1]) {
+    const payload = Buffer.from(packed.payload);payload[offset] ^= 1;
+    assert.throws(() => openPayload(payload, packed));
+  }
+  for (const size of [0, PAYLOAD_MAGIC.length, packed.payload.length - 1]) assert.throws(() => openPayload(packed.payload.subarray(0, size), packed));
+  for (const expected of [undefined, {}, { sha256: 'x' }, { sha256: '0'.repeat(64) }]) assert.throws(() => openPayload(packed.payload, expected), /integrity/);
+  const wrongMagic = Buffer.from(packed.payload);wrongMagic[0] ^= 1;
+  assert.throws(() => openPayload(wrongMagic, { sha256: hash(wrongMagic) }), /Invalid payload/);
+});
+
+test('archives reject unsafe names, source maps, duplicates and bad metadata', () => {
   const archives = [
-    { format: 2, files: [] }, { format: 1, files: [entry(), entry()] },
-    ...['../app.cjs', '/app.cjs', 'web//index.html', 'web/./index.html', 'web/a.map', 'C:/app.cjs'].map(name => ({ format: 1, files: [entry(name)] })),
-    ...[{ size: 2 }, { size: -1 }, { data: 'Yg==' }, { data: 'YR==' }, { sha256: '0'.repeat(64) }].map(change => ({ format: 1, files: [{ ...entry(), ...change }] })),
+    { format: 1, files: [] }, { format: PAYLOAD_FORMAT, files: [entry(), entry()] },
+    ...['../app.cjs', '/app.cjs', 'web//index.html', 'web/./index.html', 'web/a.map', 'web/a.MAP', 'C:/app.cjs', 'web\\index.html', 'web/a\u0000.js'].map(name => ({ format: PAYLOAD_FORMAT, files: [entry(name)] })),
+    ...[{ size: 2 }, { size: -1 }, { data: 'Yg==' }, { data: 'YR==' }, { sha256: '0'.repeat(64) }, { sha256: null }].map(change => ({ format: PAYLOAD_FORMAT, files: [{ ...entry(), ...change }] })),
   ];
   for (const archive of archives) {
-    const sealed = envelope(archive);
-    assert.throws(() => openPayload(sealed.payload, sealed));
+    const packed = envelope(archive);
+    assert.throws(() => openPayload(packed.payload, packed));
   }
+  assert.throws(() => packPayload(new Map([['../app.cjs', Buffer.from('a')]])), /name/);
 });
 
 test('archive limits cap packed bytes, expansion and file count', () => {
-  const sealed = sealPayload(files());
-  assert.throws(() => openPayload(sealed.payload, sealed, { packed: sealed.payload.length - 1 }));
-  assert.throws(() => openPayload(sealed.payload, sealed, { expanded: 32 }));
-  assert.throws(() => openPayload(sealed.payload, sealed, { files: 1 }));
-  assert.throws(() => openPayload(sealed.payload, sealed, { expanded: Infinity }));
-  const excessive = envelope({ format: 1, files: Array.from({ length: 513 }, (_, index) => entry(`file-${index}`)) });
+  const packed = packPayload(files());
+  assert.throws(() => openPayload(packed.payload, packed, { packed: packed.payload.length - 1 }));
+  assert.throws(() => openPayload(packed.payload, packed, { expanded: 32 }));
+  assert.throws(() => openPayload(packed.payload, packed, { files: 1 }));
+  for (const value of [Infinity, 0, -1, 1.5, PAYLOAD_LIMITS.expanded + 1]) assert.throws(() => openPayload(packed.payload, packed, { expanded: value }));
+  const excessive = envelope({ format: PAYLOAD_FORMAT, files: Array.from({ length: 513 }, (_, index) => entry(`file-${index}`)) });
   assert.throws(() => openPayload(excessive.payload, excessive));
 });
 

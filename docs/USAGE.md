@@ -182,4 +182,4 @@ NBT 使用 `{type,value}`，以下为 Bedrock 示例（Java 使用上一节的�
 
 DynamicX 自有部分为 Copyright 2026 ItzArona，All rights reserved，条款见仓库 [LICENSE](../LICENSE) 或分发包同名文件。第三方组件继续适用各自的版权与许可证，正文收录在 `THIRD-PARTY-NOTICES.txt`。单文件提供 `dynamicx --licenses`，可在没有旁边文档副本时读取内嵌许可。
 
-分发产物的保护不需要在线激活或许可服务器。维护者需要了解的加密、混淆与完整性校验边界见[打包文档](PACKAGING.md)。
+分发产物无需在线激活或许可服务器，不加密或混淆代码。资产采用 Brotli 压缩与 SHA-256 完整性校验；封装、诊断和信任边界见[打包文档](PACKAGING.md)。

@@ -9,10 +9,23 @@ import { archiveInvocation, generateLegalNotices, rustSourceArchive } from '../s
 
 test('Windows rust-src fallback uses the official gzip archive for the exact release or nightly date',()=>{
   const stable={release:'1.100.1',date:'2026-11-25'};
-  assert.deepEqual(rustSourceArchive(stable,'win32'),{component:'rust-src-1.100.1',filename:'rust-src-1.100.1.tar.gz',url:'https://static.rust-lang.org/dist/rust-src-1.100.1.tar.gz'});
+  assert.deepEqual(rustSourceArchive(stable,'win32'),{component:'rust-src-1.100.1',filename:'rust-src-1.100.1.tar.gz',url:'https://static.rust-lang.org/dist/rust-src-1.100.1.tar.gz',cacheKey:'rust-src-1.100.1'});
   assert.equal(rustSourceArchive(stable,'linux').filename,'rust-src-1.100.1.tar.xz');
   assert.equal(rustSourceArchive(stable,'darwin').filename,'rust-src-1.100.1.tar.xz');
   assert.equal(rustSourceArchive({release:'1.101.0-nightly',date:'2026-12-01'},'win32').url,'https://static.rust-lang.org/dist/2026-12-01/rust-src-nightly.tar.gz');
+});
+
+test('nightly and beta Rust source caches are isolated by toolchain date',()=>{
+  for(const channel of ['nightly','beta']){
+    const first=rustSourceArchive({release:`1.101.0-${channel}`,date:'2026-12-01'},'win32');
+    const second=rustSourceArchive({release:`1.101.0-${channel}`,date:'2026-12-02'},'win32');
+    assert.equal(first.filename,second.filename);
+    assert.notEqual(first.cacheKey,second.cacheKey);
+    assert.equal(first.cacheKey,`rust-src-${channel}-2026-12-01`);
+    assert.equal(second.cacheKey,`rust-src-${channel}-2026-12-02`);
+    assert.notEqual(first.url,second.url);
+  }
+  for(const version of [{release:'1.101.0-nightly'},{release:'1.101.0-beta',date:'../other'},{release:'custom',date:'2026-12-01'}])assert.throws(()=>rustSourceArchive(version),/No official rust-src URL/);
 });
 
 test('Windows archives use system tar without drive-qualified command arguments',()=>{
@@ -52,7 +65,7 @@ test('complete Rust distribution notices preserve external licenses without requ
   const projectLicense='DynamicX synthetic project license fixture\n';
   await put(join(root,'LICENSE'),projectLicense);
   const packages={};
-  for(const name of ['production-fixture','javascript-obfuscator','esbuild','vite']){
+  for(const name of ['production-fixture','esbuild','vite']){
     const location='node_modules/'+name;
     packages[location]={version:'1.0.0',license:'MIT',dev:name!=='production-fixture'};
     await put(join(root,location,'package.json'),JSON.stringify({name,version:'1.0.0',license:'MIT'}));
@@ -93,6 +106,8 @@ test('complete Rust distribution notices preserve external licenses without requ
   assert(notices.includes(html),'full original distribution HTML must remain intact');
   assert(notices.includes('Original engine dependency license.'));
   assert(notices.includes('Original full license fixture for production-fixture.'));
+  for(const name of ['esbuild','vite'])assert(notices.includes(`Original full license fixture for ${name}.`));
+  assert.doesNotMatch(notices,/javascript-obfuscator/);
   assert(notices.includes('Unicode fixture authors'));
   assert(!fetches.some(url=>url.includes('/LICENSES/BSL-1.0.txt')));
   assert(fetches.some(url=>url.endsWith('/license-metadata.json')));
