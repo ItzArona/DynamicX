@@ -13,7 +13,8 @@ import {
   validateRunId,
   validateStartRequest,
 } from "./validation.js";
-import { createMockRunner } from "./mock-runner.js";
+import { createRuntimeBackend } from "../runtime-server/index.js";
+import { validateRuntimeProfile } from "./profiles.js";
 import type {
   FixedInput,
   ListOptions,
@@ -55,7 +56,8 @@ const allowed: Record<string, string[]> = {
 };
 
 export class RehearsalManager {
-  readonly profiles = Object.freeze([MOCK_PROFILE]);
+  readonly profiles: readonly import("./types.js").RuntimeProfile[];
+  readonly runtimeDiagnostics: readonly string[];
   private runs = new Map<string, ManagedRun>();
   private queue: string[] = [];
   private active?: ManagedRun;
@@ -67,8 +69,13 @@ export class RehearsalManager {
   private constructor(
     private storage: RehearsalStorage,
     private runRunner: (context: RunnerContext) => Promise<void>,
-    private limits: RehearsalLimits
-  ) {}
+    private limits: RehearsalLimits,
+    profiles: readonly import("./types.js").RuntimeProfile[],
+    diagnostics: readonly string[]
+  ) {
+    this.profiles = Object.freeze([...profiles]);
+    this.runtimeDiagnostics = Object.freeze([...diagnostics]);
+  }
 
   static async open(options: OpenOptions): Promise<RehearsalManager> {
     if (!options || typeof options !== "object" || Array.isArray(options))
@@ -77,28 +84,46 @@ export class RehearsalManager {
         "Manager options are required"
       );
     for (const key of Object.keys(options))
-      if (!["dataRoot", "runner", "limits"].includes(key))
+      if (!["dataRoot", "runner", "limits", "runtime"].includes(key))
         throw new RehearsalError(
           "invalid_request",
           `Unknown manager option: ${key}`
         );
     const limits = normalizeLimits(options.limits);
-    const runner = options.runner ?? createMockRunner();
-    resolveMockProfile("mock-v1", runner?.kind);
+    const backend = options.runner
+      ? undefined
+      : await createRuntimeBackend(options.runtime);
+    const runner = options.runner ?? backend!.runner;
+    const profiles =
+      runner.kind === "mock"
+        ? [resolveMockProfile("mock-v1", runner.kind)]
+        : runner.profiles ?? [];
+    for (const profile of profiles) validateRuntimeProfile(profile);
+    if (new Set(profiles.map((p) => p.id)).size !== profiles.length)
+      throw new RehearsalError(
+        "runner_mismatch",
+        "Duplicate runtime profile ids"
+      );
     if (!runner || typeof runner.run !== "function")
       throw new RehearsalError(
         "runner_mismatch",
-        "A mock runner with a run function is required"
+        "An explicitly identified runner with a run function is required"
       );
     for (const key of Object.keys(runner))
-      if (!["kind", "run"].includes(key))
+      if (!["kind", "run", "profiles"].includes(key))
         throw new RehearsalError(
           "runner_mismatch",
           "Runner cannot override engine provenance or capabilities"
         );
     const runRunner = runner.run.bind(runner);
     const storage = await RehearsalStorage.open(options.dataRoot, limits);
-    const manager = new RehearsalManager(storage, runRunner, limits);
+    const manager = new RehearsalManager(
+      storage,
+      runRunner,
+      limits,
+      profiles,
+      backend?.diagnostics ?? []
+    );
     try {
       await manager.recover();
       return manager;
@@ -187,7 +212,8 @@ export class RehearsalManager {
       !exactKeys(summary, fields, ["error"]) ||
       summary.schemaVersion !== 1 ||
       summary.runId !== runId ||
-      summary.profileId !== MOCK_PROFILE.id
+      typeof summary.profileId !== "string" ||
+      summary.engineProvenance?.id !== summary.profileId
     )
       invalid("schema or identity");
     if (
@@ -210,8 +236,7 @@ export class RehearsalManager {
     )
       invalid("execution status");
     if (
-      JSON.stringify(summary.engineProvenance) !==
-        JSON.stringify(MOCK_PROFILE) ||
+      !this.validProfile(summary.engineProvenance) ||
       typeof summary.inputHash !== "string" ||
       !/^[a-f0-9]{64}$/.test(summary.inputHash)
     )
@@ -263,7 +288,7 @@ export class RehearsalManager {
     if (
       !exactKeys(completeness, ["status", "scope", "reasons"]) ||
       !["pending", "complete", "incomplete"].includes(completeness.status) ||
-      completeness.scope !== "mock-metadata" ||
+      completeness.scope !== this.profileScope(summary.engineProvenance) ||
       !Array.isArray(completeness.reasons) ||
       completeness.reasons.length > 32 ||
       completeness.reasons.some(
@@ -303,10 +328,34 @@ export class RehearsalManager {
     )
       invalid("complete recording lacks initial/final records");
   }
-
+  private validProfile(value: unknown): boolean {
+    try {
+      validateRuntimeProfile(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  private profileScope(
+    profile: import("./types.js").RuntimeProfile
+  ): RunSummary["observationCompleteness"]["scope"] {
+    return profile.kind === "mock"
+      ? "mock-metadata"
+      : profile.kind === "java"
+      ? "runtime-command-observations"
+      : "runtime-command-and-block-observations";
+  }
   private assertOpen(): void {
     if (this.closed)
       throw new RehearsalError("manager_closed", "Rehearsal manager is closed");
+  }
+  async wait(runId: string): Promise<RunSummary> {
+    const run = this.getRun(runId);
+    while (!terminal.has(run.summary.executionStatus))
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    if (run.finished) await run.finished;
+    await run.tail;
+    return structuredClone(run.summary);
   }
   private getRun(runId: string): ManagedRun {
     validateRunId(runId);
@@ -425,7 +474,14 @@ export class RehearsalManager {
           "invalid_request",
           `Unknown run request field: ${key}`
         );
-    const profile = resolveMockProfile(copy.profileId, "mock");
+    const profile = this.profiles.find(
+      (profile) => profile.id === copy.profileId
+    );
+    if (!profile)
+      throw new RehearsalError(
+        "profile_unavailable",
+        `Runtime profile is unavailable: ${copy.profileId}`
+      );
     const { input } = validateStartRequest(copy, profile.id, this.limits);
     const fixedInput = input as FixedInput;
     const creation = this.startTail.then(async () => {
@@ -450,7 +506,7 @@ export class RehearsalManager {
         verdict: "not-evaluated",
         observationCompleteness: {
           status: "pending",
-          scope: "mock-metadata",
+          scope: this.profileScope(profile),
           reasons: [],
         },
         engineProvenance: profile,
@@ -558,7 +614,7 @@ export class RehearsalManager {
       const context: RunnerContext = Object.freeze({
         runId: run.summary.runId,
         input: run.input!,
-        profile: MOCK_PROFILE,
+        profile: run.summary.engineProvenance,
         signal: controller.signal,
         phase: (next: "loading" | "running" | "collecting") => {
           if (!["loading", "running", "collecting"].includes(next))
@@ -648,6 +704,13 @@ export class RehearsalManager {
           return;
         }
         run.recorder!.finish();
+        if (run.summary.engineProvenance.kind !== "mock")
+          this.incomplete(
+            run.summary,
+            run.summary.engineProvenance.kind === "java"
+              ? "java-rcon-expected-state-and-block-entity-only"
+              : "requested-blocks-and-command-results-only"
+          );
         run.accepting = false;
         run.summary.executionStatus = "completed";
         try {

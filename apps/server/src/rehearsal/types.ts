@@ -7,15 +7,19 @@ export type JsonObject = { [key: string]: JsonValue };
 
 export interface RuntimeProfile {
   readonly id: string;
-  readonly kind: "mock";
-  readonly gameVersion: "not-applicable";
-  readonly digestScope: "mock-descriptor";
+  readonly kind: "mock" | "bedrock-ll" | "java";
+  readonly gameVersion: string;
+  readonly digestScope: "mock-descriptor" | "installed-artifacts";
   readonly runtime: {
     readonly name: string;
     readonly version: string;
     readonly sha256: string;
   };
-  readonly loader: null;
+  readonly loader: {
+    readonly name: string;
+    readonly version: string;
+    readonly sha256: string;
+  } | null;
   readonly observer: {
     readonly name: string;
     readonly version: string;
@@ -24,7 +28,7 @@ export interface RuntimeProfile {
   readonly capabilities: {
     readonly recording: true;
     readonly replay: false;
-    readonly realTime: false;
+    readonly realTime: boolean;
     readonly step: false;
   };
   readonly installed: true;
@@ -91,7 +95,10 @@ export interface RunSummary {
   verdict: "not-evaluated" | "inconclusive";
   observationCompleteness: {
     status: CompletenessStatus;
-    scope: "mock-metadata";
+    scope:
+      | "mock-metadata"
+      | "runtime-command-and-block-observations"
+      | "runtime-command-observations";
     reasons: string[];
   };
   engineProvenance: RuntimeProfile;
@@ -128,9 +135,9 @@ export interface RunnerContext {
   emit(event: ProtocolEvent): Promise<EmitResult>;
   log(text: string): Promise<void>;
 }
-
 export interface RehearsalRunner {
-  readonly kind: "mock";
+  readonly kind: "mock" | "runtime-server";
+  readonly profiles?: readonly RuntimeProfile[];
   run(context: RunnerContext): Promise<void>;
 }
 
@@ -155,6 +162,7 @@ export interface RehearsalLimits {
 export interface OpenOptions {
   dataRoot: string;
   runner?: RehearsalRunner;
+  runtime?: import("../runtime-server/types.js").RuntimeServerOptions;
   limits?: Partial<RehearsalLimits>;
 }
 

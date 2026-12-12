@@ -80,6 +80,7 @@ export interface BlockDefinition {
 }
 export const BEDROCK_VERSIONS = [
   "1.26.62.1",
+  "1.26.60.6",
   "1.26.0.2",
   "1.20.12.01",
 ] as const;

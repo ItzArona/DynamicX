@@ -22,8 +22,8 @@ export const DEFAULT_LIMITS: RehearsalLimits = Object.freeze({
   maxPageSize: 100,
   maxPageBytes: 1024 * 1024,
   maxPendingWrites: 8,
-  maxRunMs: 60_000,
-  shutdownGraceMs: 1000,
+  maxRunMs: 300_000,
+  shutdownGraceMs: 30_000,
 });
 
 export class RehearsalError extends Error {
@@ -181,7 +181,11 @@ export function validateStartRequest(
 ) {
   if (!request || typeof request !== "object" || Array.isArray(request))
     invalid("Request must be an object");
-  if (profileId !== "mock-v1")
+  if (
+    typeof profileId !== "string" ||
+    !profileId ||
+    request.profileId !== profileId
+  )
     throw new RehearsalError(
       "profile_unavailable",
       `Runtime profile is unavailable: ${profileId}`
