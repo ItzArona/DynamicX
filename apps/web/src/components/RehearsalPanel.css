@@ -1,0 +1,17 @@
+.runtime-panel { display: grid; gap: 10px; font-size: 11px; color: #526d83; }
+.runtime-panel p { margin: 0; line-height: 1.65; }
+.runtime-disclaimer { color: #74899a; }
+.runtime-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.runtime-actions button, .runtime-error button { padding: 8px 10px; border: 1px solid #c9d9e5; border-radius: 4px; font-size: 11px; }
+.runtime-state { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; background: #edf3f8; border-left: 3px solid #6f92ae; }
+.runtime-state[data-status="failed"], .runtime-state[data-status="interrupted"] { border-color: #bf6c58; }
+.runtime-state span { font-size: 10px; }
+.runtime-meta { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 7px; margin: 0; }
+.runtime-meta dt { color: #8b9eae; }
+.runtime-meta dd { margin: 0; overflow-wrap: anywhere; }
+.runtime-panel details { min-width: 0; border-top: 1px solid #dae4ec; padding-top: 8px; }
+.runtime-panel summary { cursor: pointer; font-weight: 600; padding: 2px 0 6px; }
+.runtime-panel article { margin: 8px 0; }
+.runtime-panel pre { max-height: 230px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; margin: 5px 0; font-size: 10px; background: #eaf0f5; border-radius: 4px; }
+.runtime-panel ul { padding-left: 16px; line-height: 1.65; }
+.runtime-error { color: #a84f3d; background: #fbefe9; padding: 8px; border-radius: 4px; overflow-wrap: anywhere; }
