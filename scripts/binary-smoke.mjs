@@ -6,7 +6,7 @@ import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, r
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setTimeout as delay } from 'node:timers/promises';
+
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { unzipSync } from 'fflate';
@@ -70,17 +70,15 @@ try{
   assert.deepEqual(custom.args,['--stdio','--port','54321','--data-dir',join(before,'my-data'),'--resources',join(before,'my-resources')]);
   assert.deepEqual(await readdir(before),[filename],'Information commands must not create data');
   const preload=join(cwd,'preload.cjs');
-  await writeFile(preload,'process.stderr.write("UNEXPECTED_PRELOAD"); process.exit(91);');
-  const isolated=spawnSync(join(before,filename),['--version'],{cwd,env:{...env,NODE_OPTIONS:'--require ./preload.cjs --inspect=0'},encoding:'utf8',timeout:20000});
-  assert.ifError(isolated.error);assert.equal(isolated.status,0,isolated.stderr);assert.equal(isolated.stdout.trim(),`DynamicX ${version}`);
-  assert.doesNotMatch(isolated.stderr,/UNEXPECTED_PRELOAD|Debugger listening/);
+  await writeFile(preload,'process.stderr.write("DYNAMICX_PRELOAD_OK");');
+  const diagnostic=spawnSync(join(before,filename),['--version'],{cwd,env:{...env,NODE_OPTIONS:'--require ./preload.cjs'},encoding:'utf8',timeout:20000});
+  assert.ifError(diagnostic.error);assert.equal(diagnostic.status,0,diagnostic.stderr);assert.equal(diagnostic.stdout.trim(),`DynamicX ${version}`);
+  assert.match(diagnostic.stderr,/DYNAMICX_PRELOAD_OK/);
   await rm(preload);
-  const inspector=spawnSync(join(before,filename),['--inspect=0','--version'],{cwd,env,encoding:'utf8',timeout:20000});
-  assert.ifError(inspector.error);assert.equal(inspector.status,1,inspector.stderr);assert.match(inspector.stderr,/Inspector is disabled/);assert.doesNotMatch(inspector.stderr,/Debugger listening/);
   const damagedDir=join(sandbox,'damaged');await mkdir(damagedDir);
   const damaged=join(damagedDir,filename),bytes=await readFile(join(before,filename));
-  const offset=bytes.indexOf(PAYLOAD_MAGIC);assert(offset>=0,'Missing protected payload');assert.equal(bytes.indexOf(PAYLOAD_MAGIC,offset+1),-1,'Ambiguous protected payload');
-  bytes[offset+110]^=1;await writeFile(damaged,bytes);await chmod(damaged,0o755);
+  const offset=bytes.indexOf(PAYLOAD_MAGIC);assert(offset>=0,'Missing compressed payload');assert.equal(bytes.indexOf(PAYLOAD_MAGIC,offset+1),-1,'Ambiguous compressed payload');
+  bytes[offset+PAYLOAD_MAGIC.length]^=1;await writeFile(damaged,bytes);await chmod(damaged,0o755);
   // macOS validates its code signature before JavaScript runs; refresh the test
   // copy's ad-hoc signature so this assertion reaches the payload verifier.
   if(process.platform==='darwin'){
@@ -90,8 +88,10 @@ try{
   const rejected=spawnSync(damaged,['--version'],{cwd,env,encoding:'utf8',timeout:20000});
   assert.ifError(rejected.error);assert.equal(rejected.status,1,rejected.stderr);assert.match(rejected.stderr,/Payload integrity check failed/);assert.equal(rejected.stdout,'');
   assert.deepEqual(await readdir(damagedDir),[filename],'Tampered executable must not create data');
-  assert.deepEqual(await readdir(before),[filename],'Protection checks must not create data');
+  assert.deepEqual(await readdir(before),[filename],'Packaging checks must not create data');
   const buildInfo=JSON.parse(await readFile(join(root,'dist','build-info.json'),'utf8')),bundledTargets=buildInfo.resources?.targets||[];
+  assert.deepEqual(buildInfo.packaging,{format:2,compression:'Brotli',integrity:'SHA-256',encryption:false,signature:false,javascript:'minified',wasm:'custom-sections-stripped',sourceMaps:false});
+  assert.equal(buildInfo.protection,undefined);
   if(bundledTargets.length){
     const standalone=join(sandbox,'standalone');await mkdir(standalone);
     await copyFile(join(before,filename),join(standalone,filename));await chmod(standalone+'/'+filename,0o755);
@@ -115,10 +115,7 @@ try{
   const status=await(await get(base,'/api/status')).json();
   assert.equal(status.name,'dynamicx');assert.equal(status.version,version);assert.equal(status.embedded,true);assert.equal(status.data,join(before,'.dynamicx'));
   assert.equal((await client.listTools()).tools.length,57);
-  if(process.platform!=='win32'){
-    process.kill(connection.transport.pid,'SIGUSR1');await delay(250);
-    assert.equal((await client.listTools()).tools.length,57);assert.doesNotMatch(logs,/Debugger listening/);
-  }
+
   assert((await client.readResource({uri:'dynamicx://guide'})).contents.length>0);
   const html=await(await get(base,'/')).text();assert.match(html,/<title>DynamicX/);
   for(const path of ['/favicon.svg','/dynamicx.svg',...Array.from(html.matchAll(/(?:src|href)="(\/assets\/[^\"]+)"/g),match=>match[1])])assert((await(await get(base,path)).arrayBuffer()).byteLength>0);
@@ -161,6 +158,6 @@ try{
   assert.deepEqual(await readdir(cwd),[],'Changing CWD must not relocate application data');
   const written=await files(join(after,'.dynamicx'));
   assert(written.length>0);assert(!written.some(path=>/\.(wasm|[cm]?js|html|node|exe)$/i.test(path)),'Embedded runtime, engine and UI must not be extracted');
-  console.log(JSON.stringify({passed:true,platform:process.platform,arch:process.arch,version,checks:['single executable','embedded UI and logo','MCP 57 tools','Rust Wasm edits and NBT','structure and LevelDB world export','executable-relative data','whole-directory move','shared version resources','persistent assets and references','no runtime extraction','complete embedded license notices','rejected payload tampering','ignored NODE_OPTIONS preload and inspector','rejected inspector CLI',...(bundledTargets.length?['embedded resource bundle cold start'] : [])],resources:bundledTargets.length?{syntheticFixtures:true,bundledTargets}:'synthetic test fixtures only'},null,2));
+  console.log(JSON.stringify({passed:true,platform:process.platform,arch:process.arch,version,checks:['single executable','embedded UI and logo','MCP 57 tools','Rust Wasm edits and NBT','structure and LevelDB world export','executable-relative data','whole-directory move','shared version resources','persistent assets and references','no runtime extraction','complete embedded license notices','rejected payload tampering','standard NODE_OPTIONS diagnostics supported',...(bundledTargets.length?['embedded resource bundle cold start'] : [])],resources:bundledTargets.length?{syntheticFixtures:true,bundledTargets}:'synthetic test fixtures only'},null,2));
 }catch(error){console.error(logs);console.error(error);process.exitCode=1;}
 finally{await stop();await rm(sandbox,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
