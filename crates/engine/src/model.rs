@@ -61,7 +61,10 @@ pub fn valid_identifier(name: &str) -> bool {
 }
 pub fn pos(p: Pos) -> Result<Pos, String> {
     if p.iter().any(|x| x.unsigned_abs() > MAX_COORD as u32) {
-        return Err("coordinate exceeds ±30,000,000".into());
+        return Err("coordinate exceeds +/-30,000,000".into());
+    }
+    if !(-2048..=2047).contains(&p[1]) {
+        return Err("Y coordinate must be -2048..2047".into());
     }
     Ok(p)
 }
@@ -106,13 +109,25 @@ pub fn entity(e: &Entity) -> Result<(), String> {
     {
         return Err("invalid entity position".into());
     }
+    if !(-2048.0..=2047.0).contains(&e.pos[1]) {
+        return Err("entity Y coordinate must be -2048..2047".into());
+    }
     if let Some(c) = &e.nbt {
         nbt::validate(c)?
     }
     Ok(())
 }
 pub fn project(p: &Project) -> Result<(), String> {
-    if !["1.26.62.1", "1.26.0.2", "1.20.12.01", "1.21.1", "1.20.1"].contains(&p.version.as_str()) {
+    if ![
+        "1.26.62.1",
+        "1.26.60.6",
+        "1.26.0.2",
+        "1.20.12.01",
+        "1.21.1",
+        "1.20.1",
+    ]
+    .contains(&p.version.as_str())
+    {
         return Err("unsupported target version".into());
     }
     if p.blocks.len() > MAX_BLOCKS {

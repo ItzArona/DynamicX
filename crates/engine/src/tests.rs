@@ -307,6 +307,78 @@ fn shared_byte_protocol_validates_json_and_retains_correlation_ids() {
 }
 
 #[test]
+fn deep_json_failure_retains_id_and_does_not_poison_following_requests() {
+    let input = format!(
+        "{{\"id\":\"deep\",\"op\":\"ping\",\"args\":{}0{}}}",
+        "[".repeat(500),
+        "]".repeat(500)
+    );
+    let response: Value = serde_json::from_slice(&run_bytes(input.as_bytes())).unwrap();
+    assert_eq!(response["id"], "deep");
+    assert_eq!(response["ok"], false);
+    assert!(response["error"]
+        .as_str()
+        .unwrap()
+        .contains("recursion limit"));
+    let following: Value =
+        serde_json::from_slice(&run_bytes(br#"{"id":"next","op":"ping"}"#)).unwrap();
+    assert_eq!(following["ok"], true);
+}
+
+#[test]
+fn y_bounds_apply_to_imported_blocks_entities_and_transform_outputs() {
+    for y in [-2048, 2047] {
+        assert!(model::pos([0, y, 0]).is_ok());
+        let mut p = project();
+        op(
+            &mut p,
+            "block_set",
+            json!({"pos":[0,y,0],"block":{"name":"minecraft:stone"}}),
+        );
+        let shift = if y < 0 { -1 } else { 1 };
+        assert!(ops::run(
+            "region_copy",
+            &mut p,
+            &json!({"from":[0,y,0],"to":[0,y,0],"offset":[0,shift,0]})
+        )
+        .is_err());
+    }
+    for y in [-2049, 2048] {
+        assert!(model::pos([0, y, 0]).is_err());
+        let mut p = project();
+        let response = handle(
+            json!({"id":"out","op":"entity_add","project":p,"args":{"entity":{"id":"entity","identifier":"minecraft:pig","pos":[0,y,0]}}}),
+        );
+        assert_eq!(response["ok"], false);
+        assert!(response.get("project").is_none());
+        p.blocks.push(Block {
+            pos: [0, y, 0],
+            name: "minecraft:stone".into(),
+            states: BTreeMap::new(),
+            nbt: None,
+        });
+        assert!(model::project(&p).is_err());
+    }
+}
+
+#[test]
+fn json_budget_counts_escaped_bytes_and_stops_before_allocating_an_output() {
+    let value = json!({"text":"\\\"\\\""});
+    let bytes = serde_json::to_vec(&value).unwrap();
+    let mut exact = JsonBudget {
+        bytes: 0,
+        limit: bytes.len(),
+    };
+    serde_json::to_writer(&mut exact, &value).unwrap();
+    assert_eq!(exact.bytes, bytes.len());
+    let mut too_small = JsonBudget {
+        bytes: 0,
+        limit: bytes.len() - 1,
+    };
+    assert!(serde_json::to_writer(&mut too_small, &value).is_err());
+}
+
+#[test]
 fn java_targets_transform_common_states_and_reject_bedrock_codecs() {
     for version in ["1.20.1", "1.21.1"] {
         let mut p = project();
