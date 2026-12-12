@@ -6,7 +6,11 @@ import { catalog, toolsByName } from "./catalog.js";
 import { Engine } from "./engine.js";
 import { ProjectStore } from "./store.js";
 import { Resources } from "./resources.js";
-import { dryRun } from "./dry-run.js";
+import { dryRun, inspectDryRun, type DryRunArguments } from "./dry-run.js";
+import { RehearsalManager } from "./rehearsal/manager.js";
+import type { RehearsalRunner } from "./rehearsal/types.js";
+import type { RuntimeServerOptions } from "./runtime-server/index.js";
+import { checkAborted, runtimeError } from "./runtime-server/types.js";
 import { exportWorld, tag } from "./world.js";
 import {
   blockKey,
@@ -54,13 +58,16 @@ export class Service extends EventEmitter {
       this.activity.touch(sessionId, response.project.id);
     return compactResponse(name, response);
   }
-  private runs = new Map<string, ReturnType<typeof dryRun>>();
+  rehearsal?: RehearsalManager;
+  private rehearsalOpening?: Promise<RehearsalManager>;
+  private closed = false;
   private queue: Promise<unknown> = Promise.resolve();
   engineReady = false;
   constructor(
     readonly root: string,
     readonly data: string,
-    readonly port: number
+    readonly port: number,
+    private runtimeOptions: RuntimeServerOptions & { runner?: RehearsalRunner } = {}
   ) {
     super();
     this.engine = new Engine(root);
@@ -77,6 +84,7 @@ export class Service extends EventEmitter {
     await this.resources.init();
     await this.collaboration.init();
     await this.addons.init();
+    await this.runtimeManager();
     try {
       await this.engine.call("ping");
       this.engineReady = true;
@@ -108,14 +116,57 @@ export class Service extends EventEmitter {
           "Obtain explicit conversational user authorization before using entities; no technical token gate exists.",
       },
       limits: { maxBlocks: 1_000_000, maxVolume: 4_000_000, maxHistory: 20 },
-      dryRun: { fidelity: "subset", authoritative: false },
+      dryRun: { fidelity: "runtime", authoritative: false, profiles: this.rehearsal?.profiles ?? [], diagnostics: this.rehearsal?.runtimeDiagnostics ?? [], stepping: false, persistence: "disk" },
     };
   }
   call(name: string, args: unknown): Promise<any> {
-    const action = () => this.dispatch(name, args);
+    if (this.closed) return Promise.reject(new Error('Service is closed'));
+    if (name === 'dry_run' || name === 'dry_run_inspect' || name === 'dry_run_cancel') return this.callRuntime(name, args);
+    return this.shortQueue(() => this.dispatch(name, args));
+  }
+  private shortQueue<T>(action: () => Promise<T>): Promise<T> {
     const result = this.queue.then(action, action);
     this.queue = result.catch(() => {});
     return result;
+  }
+  private runtimeManager(): Promise<RehearsalManager> {
+    if (!this.rehearsalOpening) this.rehearsalOpening = RehearsalManager.open({ dataRoot: this.data, runner: this.runtimeOptions.runner, runtime: { ...this.runtimeOptions, root: this.root, prepareWorld: this.runtimeOptions.prepareWorld ?? ((project, signal) => this.prepareRuntimeWorld(project, signal)) } }).then(manager => { this.rehearsal = manager; return manager; });
+    return this.rehearsalOpening;
+  }
+  private async callRuntime(name: string, input: unknown) {
+    const tool = toolsByName.get(name)!;
+    const parsed = tool.schema.safeParse(input);
+    if (!parsed.success) throw new Error('Invalid arguments: ' + parsed.error.issues.map(e => e.path.join('.') + ': ' + e.message).join('; '));
+    const args = parsed.data as Record<string, any>;
+    const manager = await this.runtimeManager();
+    if (name !== 'dry_run') {
+      const run = await manager.inspect(args.runId);
+      if (run.projectId !== args.projectId) throw runtimeError('RUN_NOT_FOUND', 'Run does not belong to this project');
+      if (name === 'dry_run_cancel') await manager.cancel(args.runId);
+      return { result: await inspectDryRun(manager, args.projectId, args.runId, args) };
+    }
+    // The project mutation queue captures only the revision snapshot. Export, startup,
+    // IPC, natural-tick waits and cleanup must never hold the global editor queue.
+    const snapshot = await this.shortQueue(async () => {
+      const project = await this.store.get(args.projectId);
+      if (args.expectedUpdatedAt && args.expectedUpdatedAt !== project.updatedAt) throw runtimeError('PROJECT_REVISION_CHANGED', 'Refresh project_context before rehearsal');
+      return structuredClone(project);
+    });
+    return { result: await dryRun(snapshot, args as DryRunArguments, manager) };
+  }
+  private async prepareRuntimeWorld(project: Project, signal: AbortSignal) {
+    checkAborted(signal);
+    const valid = await this.engine.call('project_validate', project, {});
+    if (valid.result?.valid === false) throw runtimeError('PROJECT_INVALID', 'Runtime world preparation rejected invalid project data');
+    const spawn = this.spawnPoint(project);
+    if (isJava(project.version)) {
+      await this.normalizeJava(project);
+      const mods = (await this.resources.java.list(project)).mods.filter(mod => mod.active);
+      return exportJavaWorld(project, null, true, spawn, mods);
+    }
+    const level = await this.engine.call('export_level', project, { name: project.name, spawn });
+    checkAborted(signal);
+    return exportWorld(project, Buffer.from(level.result.base64, 'base64'), null, true, await this.addons.exportedFiles(project));
   }
   private async dispatch(name: string, input: unknown) {
     const tool = toolsByName.get(name);
@@ -375,25 +426,8 @@ export class Service extends EventEmitter {
         },
       };
     }
-    if (name === "dry_run") {
-      if (isJava(project.version))
-        throw new Error(
-          "dry_run currently models only a Bedrock logic subset. Java/Forge/NeoForge redstone, commands and mod behavior must be tested in the target game."
-        );
-      const run = dryRun(project, args as any);
-      this.runs.set(run.runId, run);
-      while (this.runs.size > 20)
-        this.runs.delete(this.runs.keys().next().value!);
-      return { result: run };
-    }
-    if (name === "dry_run_inspect") {
-      const run = this.runs.get(args.runId);
-      if (!run || run.projectId !== projectId)
-        throw new Error(
-          "Run not found, expired, or belongs to a different project"
-        );
-      return { result: run };
-    }
+    
+    
     if (name === "command_set") {
       if (isJava(project.version))
         return this.edit(project, "block_set", {
@@ -822,8 +856,11 @@ export class Service extends EventEmitter {
       ),
     };
   }
-  close() {
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
     clearInterval(this.activityTimer);
-    this.engine.close();
+    try { if (this.rehearsalOpening) await (await this.rehearsalOpening).close(); }
+    finally { await this.queue.catch(() => undefined); await this.engine.close(); }
   }
 }
