@@ -28,8 +28,8 @@ Windows 使用 `dynamicx.exe --http`。打开 **http://127.0.0.1:4173** 项目�
 │   ├── java/       # Java 原版客户端资源与方块注册表
 │   └── bedrock/    # Bedrock 官方 APK 或解包资源（可选）
 ├── servers/
-│   ├── java/       # 外部 Java 服务端（预留/引导布局）
-│   └── bedrock/    # 外部 BDS + LeviLamina 服务端（预留/引导布局）
+│   ├── java/       # 已安装的 Forge / NeoForge 专用服务器
+│   └── bedrock/    # bds-ll/：BDS + LeviLamina + DynamicX 原生插件
 └── cache/
     └── downloads/  # 下载缓存
 ```
@@ -66,7 +66,7 @@ Windows 的 `command` 使用 `dynamicx.exe` 绝对路径。路径与端口选项
 - 原版方块优先使用目标版本原生纹理，缺失时仅对无状态原版完整立方体执行保守的 JE/BE 纹理回退（不跨版混用注册表、状态或 NBT）；无 WebGL 时提供同材质的静态等角预览。
 - 实体操作采用对话授权：MCP 提醒调用方取得用户明确同意，服务不设置额外授权按钮或令牌。
 - MCP 工具描述、参数提示、agent instructions、建造指南与服务诊断统一使用英文，WebUI 保持中文。
-- dry-run 仅用于 Bedrock，Java 项目会明确拒绝而非错误模拟；只模拟部分红石和命令逻辑，**不是官方 Bedrock 运行时**。导出文件及游戏行为仍需在目标 Minecraft 版本验收。
+- `dry_run` 使用本机已安装且版本完全匹配的 Bedrock / Forge / NeoForge 专用服务器，在独立临时世界和自有进程内实际执行，不再使用逻辑 mock。通过 `dry_run_inspect` 读取持久化观测与日志，`dry_run_cancel` 取消任务；无匹配安装时明确报错。支持自然游戏刻和有限位置/命令证据，不提供确定性步进或完整事件认证；配置见[真实服务器 Dry-run](docs/USAGE.md#真实服务器-dry-run)。
 
 ## 平台
 
