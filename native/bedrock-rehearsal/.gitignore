@@ -1,3 +1,6 @@
 /.xmake/
 /build/
 /bin/
+/.build/
+/build-*.log
+/test-*.log
