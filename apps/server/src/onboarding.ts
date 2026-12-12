@@ -689,6 +689,18 @@ function assertOwnedServer(dir: string, jobId: string) {
   }
 }
 
+function regularArtifact(path: string): boolean {
+  assertNoLinks(path);
+  if (!pathPresent(path)) return false;
+  const info = lstatSync(path);
+  if (!info.isFile() || info.size === 0) {
+    throw new Error(
+      `Expected a non-empty regular onboarding artifact: ${path}`
+    );
+  }
+  return true;
+}
+
 function javaLayout(
   dir: string,
   loader: string,
@@ -1056,14 +1068,23 @@ export class OnboardingManager {
 
   private detectBedrockPluginLayout(dir: string) {
     const pluginDir = join(dir, "mods", BEDROCK_LL_PLUGIN_NAME);
-    const hasDll = existsSync(join(pluginDir, BEDROCK_LL_PLUGIN_DLL));
-    const hasManifest = existsSync(join(pluginDir, BEDROCK_LL_PLUGIN_MANIFEST));
-    return {
-      pluginDir,
-      hasDll,
-      hasManifest,
-      ready: hasDll && hasManifest,
-    };
+    let hasDll = false,
+      hasManifest = false;
+    try {
+      hasDll = regularArtifact(join(pluginDir, BEDROCK_LL_PLUGIN_DLL));
+      if (regularArtifact(join(pluginDir, BEDROCK_LL_PLUGIN_MANIFEST))) {
+        const manifest = readJsonSafe(
+          join(pluginDir, BEDROCK_LL_PLUGIN_MANIFEST)
+        );
+        hasManifest =
+          manifest?.name === BEDROCK_LL_PLUGIN_NAME &&
+          manifest.entry === BEDROCK_LL_PLUGIN_DLL &&
+          manifest.type === "native";
+      }
+    } catch {
+      // Linked, empty or non-file entries cannot establish plugin readiness.
+    }
+    return { pluginDir, hasDll, hasManifest, ready: hasDll && hasManifest };
   }
 
   private detectBedrockServer() {
@@ -1853,13 +1874,25 @@ export class OnboardingManager {
     assertNoLinks(join(bdsPluginDir, BEDROCK_LL_PLUGIN_MANIFEST));
     await mkdir(bdsPluginDir, { recursive: true });
 
+    const configuredPluginDir =
+      process.env.DYNAMICX_REHEARSAL_PLUGIN_DIR?.trim();
     const artifactDirCandidates = [
+      ...(configuredPluginDir ? [resolve(this.root, configuredPluginDir)] : []),
       join(
         this.root,
         "native",
         "bedrock-rehearsal",
         "bin",
         BEDROCK_LL_PLUGIN_NAME
+      ),
+      join(
+        this.root,
+        "native",
+        "bedrock-rehearsal",
+        ".build",
+        "windows",
+        "x64",
+        "release"
       ),
       join(
         this.root,
@@ -1874,22 +1907,48 @@ export class OnboardingManager {
     let copiedDll = false;
     let copiedManifest = false;
     for (const candidateDir of artifactDirCandidates) {
+      assertNoLinks(candidateDir);
+      if (pathPresent(candidateDir) && !lstatSync(candidateDir).isDirectory()) {
+        throw new Error(
+          `Expected an onboarding artifact directory: ${candidateDir}`
+        );
+      }
       const candidateDll = join(candidateDir, BEDROCK_LL_PLUGIN_DLL);
       const candidateManifest = join(candidateDir, BEDROCK_LL_PLUGIN_MANIFEST);
-      if (existsSync(candidateDll)) {
-        checkCancelled(signal);
-        await copyFile(candidateDll, join(bdsPluginDir, BEDROCK_LL_PLUGIN_DLL));
-        copiedDll = true;
-        if (existsSync(candidateManifest)) {
-          checkCancelled(signal);
-          await copyFile(
-            candidateManifest,
-            join(bdsPluginDir, BEDROCK_LL_PLUGIN_MANIFEST)
+      if (!regularArtifact(candidateDll)) {
+        if (configuredPluginDir && candidateDir === artifactDirCandidates[0]) {
+          throw new Error(
+            "DYNAMICX_REHEARSAL_PLUGIN_DIR must contain the rehearsal DLL, not only a manifest"
           );
-          copiedManifest = true;
         }
-        break;
+        continue;
       }
+      const hasManifest = regularArtifact(candidateManifest);
+      if (hasManifest) {
+        const manifest = readJsonSafe(candidateManifest);
+        if (
+          manifest?.name !== BEDROCK_LL_PLUGIN_NAME ||
+          manifest.entry !== BEDROCK_LL_PLUGIN_DLL ||
+          manifest.type !== "native"
+        ) {
+          throw new Error(
+            `Invalid Bedrock rehearsal plugin manifest: ${candidateManifest}`
+          );
+        }
+      }
+      checkCancelled(signal);
+      await copyFile(candidateDll, join(bdsPluginDir, BEDROCK_LL_PLUGIN_DLL));
+      copiedDll = true;
+      if (hasManifest) {
+        checkCancelled(signal);
+        await copyFile(
+          candidateManifest,
+          join(bdsPluginDir, BEDROCK_LL_PLUGIN_MANIFEST)
+        );
+        copiedManifest = true;
+      }
+      this.appendLog(job, `Staged rehearsal plugin from ${candidateDir}`);
+      break;
     }
 
     if (!copiedManifest) {
@@ -1899,7 +1958,17 @@ export class OnboardingManager {
         "bedrock-rehearsal",
         BEDROCK_LL_PLUGIN_MANIFEST
       );
-      if (existsSync(sourceManifest)) {
+      if (regularArtifact(sourceManifest)) {
+        const manifest = readJsonSafe(sourceManifest);
+        if (
+          manifest?.name !== BEDROCK_LL_PLUGIN_NAME ||
+          manifest.entry !== BEDROCK_LL_PLUGIN_DLL ||
+          manifest.type !== "native"
+        ) {
+          throw new Error(
+            `Invalid Bedrock rehearsal plugin manifest: ${sourceManifest}`
+          );
+        }
         checkCancelled(signal);
         await copyFile(
           sourceManifest,

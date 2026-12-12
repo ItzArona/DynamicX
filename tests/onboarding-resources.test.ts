@@ -7,6 +7,7 @@ import {
   readFile,
   readdir,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -764,6 +765,103 @@ test("Bedrock LeviLamina onboarding aligns executable, runtime files, and Dynami
     );
     assert.equal(stagedManifest2.version, "0.1.0-bin");
   } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
+test("Bedrock plugin sources honor explicit and build outputs without trusting manifest-only or linked artifacts", async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), "dynamicx-plugin-sources-"));
+  const previousOverride = process.env.DYNAMICX_REHEARSAL_PLUGIN_DIR;
+  const pluginName = "DynamicXBedrockRehearsal";
+  const dllName = `${pluginName}.dll`;
+  const manifest = {
+    name: pluginName,
+    entry: dllName,
+    type: "native",
+    version: "0.1.0-test",
+  };
+  try {
+    delete process.env.DYNAMICX_REHEARSAL_PLUGIN_DIR;
+    const resources = new Resources(sandbox, join(sandbox, ".dynamicx"));
+    await resources.init();
+    const manager = new OnboardingManager(sandbox, resources, () => {});
+    const bds = join(sandbox, ".dynamicx-res/servers/bedrock/bds-ll");
+    await put(join(bds, ".dynamicx-onboarding.json"), {
+      managedBy: "dynamicx-onboarding",
+      jobId: "fixture",
+    });
+    await put(join(bds, "bedrock_server_mod.exe"), "MZ-owned-fixture");
+    const target = join(bds, "mods", pluginName);
+    const build = join(
+      sandbox,
+      "native/bedrock-rehearsal/.build/windows/x64/release"
+    );
+    await put(join(build, dllName), "DLL-FROM-NEW-BUILD");
+    await put(join(build, "manifest.json"), manifest);
+    const legacy = join(
+      sandbox,
+      ".local/runtimes/bedrock-bds-1.26.60.6-ll-26.60.13/mods",
+      pluginName
+    );
+    await put(join(legacy, dllName), "OLD-DLL-READ-ONLY");
+    const install = () =>
+      manager.startInstall({
+        installJavaResources: false,
+        installJavaServer: false,
+        installBedrockServer: false,
+        installPlugins: true,
+      });
+    assert.equal((await waitForJob(manager, install().id)).status, "completed");
+    assert.equal(
+      await readFile(join(target, dllName), "utf8"),
+      "DLL-FROM-NEW-BUILD"
+    );
+    const explicit = join(sandbox, "explicit-plugin");
+    await put(join(explicit, dllName), "DLL-FROM-OVERRIDE");
+    await put(join(explicit, "manifest.json"), manifest);
+    process.env.DYNAMICX_REHEARSAL_PLUGIN_DIR = explicit;
+    assert.equal((await waitForJob(manager, install().id)).status, "completed");
+    assert.equal(
+      await readFile(join(target, dllName), "utf8"),
+      "DLL-FROM-OVERRIDE"
+    );
+    assert.equal(
+      await readFile(join(legacy, dllName), "utf8"),
+      "OLD-DLL-READ-ONLY"
+    );
+    await rm(join(explicit, dllName));
+    await rm(join(target, dllName));
+    const manifestOnly = await waitForJob(manager, install().id);
+    assert.equal(manifestOnly.status, "failed");
+    assert.match(manifestOnly.error || "", /must contain.*DLL/);
+    assert.equal(manager.getStatus().servers.bedrock.pluginsReady, false);
+    await mkdir(join(explicit, dllName));
+    const nonFile = await waitForJob(manager, install().id);
+    assert.equal(nonFile.status, "failed");
+    assert.match(nonFile.error || "", /regular onboarding artifact/);
+    await rm(join(explicit, dllName), { recursive: true });
+    await put(join(explicit, dllName), "");
+    assert.equal((await waitForJob(manager, install().id)).status, "failed");
+    await rm(join(explicit, dllName));
+    const linked = join(sandbox, "linked-plugin");
+    await symlink(
+      build,
+      linked,
+      process.platform === "win32" ? "junction" : "dir"
+    );
+    process.env.DYNAMICX_REHEARSAL_PLUGIN_DIR = linked;
+    const symlinked = await waitForJob(manager, install().id);
+    assert.equal(symlinked.status, "failed");
+    assert.match(symlinked.error || "", /linked onboarding/);
+    assert.equal(manager.getStatus().servers.bedrock.pluginsReady, false);
+    assert.equal(
+      await readFile(join(legacy, dllName), "utf8"),
+      "OLD-DLL-READ-ONLY"
+    );
+  } finally {
+    if (previousOverride === undefined)
+      delete process.env.DYNAMICX_REHEARSAL_PLUGIN_DIR;
+    else process.env.DYNAMICX_REHEARSAL_PLUGIN_DIR = previousOverride;
     await rm(sandbox, { recursive: true, force: true });
   }
 });
