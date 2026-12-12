@@ -84,11 +84,7 @@ fn request_id(bytes: &[u8]) -> Value {
                 .map(Value::String)
                 .unwrap_or(Value::Null);
         }
-        if !escaped && *byte == b'\\' {
-            escaped = true;
-        } else {
-            escaped = false;
-        }
+        escaped = !escaped && *byte == b'\\';
         at += 1;
     }
     Value::Null
