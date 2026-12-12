@@ -1,8 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { existsSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
+import tls from "node:tls";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { zipSync } from "fflate";
@@ -11,6 +22,8 @@ import { Service } from "../apps/server/src/service.js";
 import { createHttp } from "../apps/server/src/http.js";
 import {
   DEFAULT_PROXY_URL,
+  defaultOnboardingTransport,
+  resolveOnboardingProxy,
   OnboardingManager,
   type OnboardingTransport,
 } from "../apps/server/src/onboarding.js";
@@ -30,6 +43,74 @@ async function put(filePath: string, value: unknown) {
       ? value
       : JSON.stringify(value)
   );
+}
+
+async function waitForJob(manager: OnboardingManager, id: string) {
+  for (let index = 0; index < 400; index++) {
+    const job = manager.getJob(id)!;
+    if (job.status !== "running") return job;
+    await new Promise((ok) => setTimeout(ok, 20));
+  }
+  throw new Error("Onboarding fixture timed out");
+}
+
+// These fixtures exercise installation orchestration, not a real Minecraft server.
+async function fakeJava(root: string, mode = "success") {
+  const script = join(root, `fake-java-${mode}.cjs`);
+  await writeFile(
+    script,
+    `
+const fs = require('node:fs');
+const path = require('node:path');
+const cp = require('node:child_process');
+const args = process.argv.slice(2);
+if (args[0] !== '-jar' || !args.includes('--installServer')) process.exit(12);
+const root = process.cwd();
+fs.writeFileSync(path.join(root, 'installer-invocation.json'), JSON.stringify({ args, cwd: root, pid: process.pid }));
+const mode = ${JSON.stringify(mode)};
+if (mode === 'fail') process.exit(7);
+if (mode === 'empty') process.exit(0);
+if (mode === 'hang') {
+  const child = cp.spawn(process.execPath, ['-e', 'setInterval(()=>{}, 1000)'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(root, 'child-pid.txt'), String(child.pid));
+  setInterval(()=>{}, 1000);
+} else {
+  const forge = args[1].startsWith('forge-');
+  const library = forge ? 'libraries/net/minecraftforge/forge/1.20.1-47.3.0' : 'libraries/net/neoforged/neoforge/21.1.119';
+  fs.mkdirSync(path.join(root, library), { recursive: true });
+  fs.writeFileSync(path.join(root, library, 'win_args.txt'), '-cp libraries/fixture.jar net.fixture.Server');
+  fs.writeFileSync(path.join(root, library, 'unix_args.txt'), '-cp libraries/fixture.jar net.fixture.Server');
+  fs.writeFileSync(path.join(root, 'libraries/fixture.jar'), 'synthetic library, not Minecraft');
+  fs.writeFileSync(path.join(root, 'run.bat'), '@echo synthetic fixture');
+  fs.writeFileSync(path.join(root, 'run.sh'), '#!/bin/sh\\necho synthetic fixture');
+  fs.writeFileSync(path.join(root, 'user_jvm_args.txt'), '# fixture JVM options');
+}
+`
+  );
+  return { javaCommand: process.execPath, javaArgs: [script] };
+}
+
+function installerTransport(
+  onDownload?: (path: string) => void
+): OnboardingTransport {
+  const jar = Buffer.from(
+    zipSync({ "META-INF/MANIFEST.MF": Buffer.from("Manifest-Version: 1.0\n") })
+  );
+  return {
+    async fetchJson(url) {
+      if (url.includes("forge/minecraft")) return [{ version: "47.3.0" }];
+      return [{ version: "21.1.119" }];
+    },
+    async downloadFile(_url, path) {
+      await put(path, jar);
+      onDownload?.(path);
+      return {
+        bytes: jar.length,
+        sha1: createHash("sha1").update(jar).digest("hex"),
+        sha256: createHash("sha256").update(jar).digest("hex"),
+      };
+    },
+  };
 }
 
 function buildSyntheticJavaClientJar(version = "1.21.1"): Buffer {
@@ -283,7 +364,7 @@ test("Java-to-Bedrock shared adapter maps common & legacy Bedrock IDs/states and
   }
 });
 
-test("Onboarding HTTP API provisions BMCLAPI/Official Java resources & servers via proxy 127.0.0.1:7890, supports cancel and APK import", async () => {
+test("Onboarding HTTP API provisions resources and executes a fake Java installer without claiming real-runtime verification", async () => {
   const sandbox = await mkdtemp(join(tmpdir(), "dynamicx-onboard-http-"));
   const clientJar = buildSyntheticJavaClientJar("1.21.1");
   const clientSha1 = createHash("sha1").update(clientJar).digest("hex");
@@ -292,7 +373,7 @@ test("Onboarding HTTP API provisions BMCLAPI/Official Java resources & servers v
   );
 
   const requestedUrls: string[] = [];
-  const usedProxies: string[] = [];
+  const usedProxies: Array<string | undefined> = [];
   let slowDownload = false;
 
   const mockTransport: OnboardingTransport = {
@@ -362,7 +443,11 @@ test("Onboarding HTTP API provisions BMCLAPI/Official Java resources & servers v
     sandbox,
     service.resources,
     (event) => service.emit("change", event),
-    { transport: mockTransport }
+    {
+      transport: mockTransport,
+      proxy: DEFAULT_PROXY_URL,
+      ...(await fakeJava(sandbox)),
+    }
   );
   const events: any[] = [];
   service.on("change", (e) => events.push(e));
@@ -381,7 +466,7 @@ test("Onboarding HTTP API provisions BMCLAPI/Official Java resources & servers v
     ).json()) as any;
     assert.equal(initial.ready, false);
     assert.equal(initial.needsOnboarding, true);
-    assert.equal(initial.proxy, DEFAULT_PROXY_URL);
+    assert.equal(initial.proxy, "direct");
     assert.equal(initial.javaResources.state, "missing");
     assert.equal(initial.bedrockResources.state, "missing");
 
@@ -432,7 +517,7 @@ test("Onboarding HTTP API provisions BMCLAPI/Official Java resources & servers v
     assert.equal(finalJob.progress, 100);
     assert.ok(finalJob.steps.every((st: any) => st.status === "done"));
 
-    // Verify all network calls used proxy http://127.0.0.1:7890 and BMCLAPI host
+    // Explicit direct mode must never inject a loopback proxy.
     assert.ok(usedProxies.length >= 4);
     assert.ok(usedProxies.every((p) => p === DEFAULT_PROXY_URL));
     assert.ok(
@@ -475,7 +560,30 @@ test("Onboarding HTTP API provisions BMCLAPI/Official Java resources & servers v
     assert.equal(afterInstall.bedrockResources.sharedFromJava, true);
     assert.equal(afterInstall.bedrockResources.nativeApkImported, false);
     assert.equal(afterInstall.servers.java.ready, true);
-    assert.equal(afterInstall.servers.java.pluginsReady, true);
+    assert.equal(afterInstall.servers.java.installed, true);
+    assert.equal(afterInstall.servers.java.launchReady, true);
+    assert.equal(afterInstall.servers.java.runtimeReady, false);
+    assert.equal(afterInstall.servers.java.pluginsReady, false);
+    const javaDir = join(sandbox, ".dynamicx-res/servers/java/neoforge-1.21.1");
+    assert.equal(
+      await readFile(join(javaDir, "eula.txt"), "utf8"),
+      "eula=true\n"
+    );
+    assert.equal(
+      existsSync(join(javaDir, "mods/dynamicx-rehearsal.json")),
+      false
+    );
+    const installedManifest = JSON.parse(
+      await readFile(join(javaDir, "dynamicx-server.json"), "utf8")
+    );
+    assert.equal(installedManifest.minecraftVersion, "1.21.1");
+    assert.equal(installedManifest.launch.cwd, ".");
+    assert.ok(
+      installedManifest.launch.args.some(
+        (arg: string) =>
+          arg.includes("win_args.txt") || arg.includes("unix_args.txt")
+      )
+    );
     assert.equal(afterInstall.servers.bedrock.installed, false);
     assert.equal(afterInstall.servers.bedrock.pluginsReady, false);
     assert.ok(events.some((e) => e.type === "onboarding"));
@@ -512,13 +620,16 @@ test("Onboarding HTTP API provisions BMCLAPI/Official Java resources & servers v
     assert.equal(cancelled.job.status, "cancelled");
     slowDownload = false;
 
-    // 5. Test optional Bedrock APK import (via apkPath)
-    const apkFile = join(sandbox, `Minecraft_${LATEST_VERSION}.apk`);
+    // Explicit older APK versions must not be silently relabeled as latest.
+    const apkVersion = "1.20.12.01";
+    assert.ok(initial.availableBedrockVersions.includes(apkVersion));
+    assert.equal(initial.defaultBedrockVersion, LATEST_VERSION);
+    const apkFile = join(sandbox, `Minecraft_${apkVersion}.apk`);
     await writeFile(apkFile, buildSyntheticBedrockApk());
     const importRes = await fetch(`${base}/api/onboarding/import-apk`, {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({ apkPath: apkFile }),
+      body: JSON.stringify({ apkPath: apkFile, version: apkVersion }),
     });
     assert.equal(importRes.status, 200);
     const imported = (await importRes.json()) as any;
@@ -526,6 +637,16 @@ test("Onboarding HTTP API provisions BMCLAPI/Official Java resources & servers v
     assert.equal(imported.status.bedrockResources.state, "ready");
     assert.equal(imported.status.bedrockResources.nativeApkImported, true);
     assert.equal(imported.status.bedrockResources.sharedFromJava, false);
+    assert.match(imported.message, /1\.20\.12\.01/);
+    assert.ok(
+      imported.status.bedrockResources.nativeVersions.includes(apkVersion)
+    );
+    const invalidApk = await fetch(`${base}/api/onboarding/import-apk`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ apkPath: apkFile, version: "not-a-version" }),
+    });
+    assert.equal(invalidApk.ok, false);
   } finally {
     server.close();
     server.closeAllConnections();
@@ -551,6 +672,10 @@ test("Bedrock LeviLamina onboarding aligns executable, runtime files, and Dynami
     });
 
     const bdsDir = join(sandbox, ".dynamicx-res/servers/bedrock/bds-ll");
+    await put(join(bdsDir, ".dynamicx-onboarding.json"), {
+      managedBy: "dynamicx-onboarding",
+      jobId: "synthetic-fixture",
+    });
     const targetPluginDir = join(bdsDir, "mods/DynamicXBedrockRehearsal");
 
     // 1. Place real LeviLamina runtime files + bedrock_server_mod.exe, and stage plugin from (b) .local/runtimes fallback
@@ -640,5 +765,650 @@ test("Bedrock LeviLamina onboarding aligns executable, runtime files, and Dynami
     assert.equal(stagedManifest2.version, "0.1.0-bin");
   } finally {
     await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
+async function loopback(server: http.Server | https.Server) {
+  const sockets = new Set<net.Socket>();
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  const port = (server.address() as net.AddressInfo).port;
+  return {
+    port,
+    url: `${
+      server instanceof https.Server ? "https" : "http"
+    }://127.0.0.1:${port}`,
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((ok) => server.close(() => ok()));
+    },
+  };
+}
+
+async function withProxyEnvironment(
+  values: NodeJS.ProcessEnv,
+  action: () => Promise<void>
+) {
+  const keys = [
+    "DYNAMICX_PROXY_URL",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+  ];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    for (const key of keys) delete process.env[key];
+    Object.assign(process.env, values);
+    await action();
+  } finally {
+    for (const key of keys) delete process.env[key];
+    for (const [key, value] of Object.entries(saved))
+      if (value !== undefined) process.env[key] = value;
+  }
+}
+
+test("transport resolves direct, explicit and standard environment proxies with NO_PROXY", async () => {
+  const httpProxy = "http://proxy.invalid:3210";
+  const httpsProxy = "http://secure-proxy.invalid:3211";
+  assert.equal(DEFAULT_PROXY_URL, "");
+  assert.equal(
+    resolveOnboardingProxy("https://example.test", undefined, {}),
+    ""
+  );
+  const env = {
+    HTTP_PROXY: httpProxy,
+    HTTPS_PROXY: httpsProxy,
+    ALL_PROXY: "http://fallback.invalid",
+    NO_PROXY: ".example.test:8443,[::1]",
+  };
+  assert.equal(
+    resolveOnboardingProxy("http://outside.test", undefined, env),
+    httpProxy
+  );
+  assert.equal(
+    resolveOnboardingProxy("https://outside.test", undefined, env),
+    httpsProxy
+  );
+  assert.equal(
+    resolveOnboardingProxy("https://child.example.test:8443", undefined, env),
+    ""
+  );
+  assert.equal(
+    resolveOnboardingProxy("https://child.example.test", undefined, env),
+    httpsProxy
+  );
+  assert.equal(resolveOnboardingProxy("https://[::1]", undefined, env), "");
+  assert.equal(resolveOnboardingProxy("https://example.test", "", env), "");
+  assert.equal(
+    resolveOnboardingProxy("https://outside.test", undefined, {
+      ALL_PROXY: httpProxy,
+    }),
+    httpProxy
+  );
+  assert.equal(
+    resolveOnboardingProxy("https://outside.test", undefined, {
+      NO_PROXY: "*",
+      HTTPS_PROXY: httpsProxy,
+    }),
+    ""
+  );
+  assert.equal(
+    resolveOnboardingProxy("https://outside.test", undefined, {
+      DYNAMICX_PROXY_URL: httpProxy,
+      NO_PROXY: "*",
+    }),
+    httpProxy
+  );
+
+  const origin = await loopback(
+    http.createServer((_req, res) => res.end('{"direct":true}'))
+  );
+  let proxied = 0;
+  const proxy = await loopback(
+    http.createServer((req, res) => {
+      proxied++;
+      assert.equal(
+        req.headers["proxy-authorization"],
+        `Basic ${Buffer.from("user:p@ss").toString("base64")}`
+      );
+      assert.match(req.url!, /^http:\/\/remote\.invalid/);
+      if (req.url!.endsWith("/start"))
+        res.writeHead(302, { location: `${origin.url}/final` }).end();
+      else res.end('{"proxied":true}');
+    })
+  );
+  try {
+    await withProxyEnvironment({}, async () => {
+      assert.deepEqual(
+        await defaultOnboardingTransport.fetchJson(origin.url, {}),
+        { direct: true }
+      );
+    });
+    await withProxyEnvironment(
+      {
+        HTTP_PROXY: proxy.url.replace("//", "//user:p%40ss@"),
+        NO_PROXY: "127.0.0.1",
+      },
+      async () => {
+        assert.deepEqual(
+          await defaultOnboardingTransport.fetchJson(
+            "http://remote.invalid/start",
+            {}
+          ),
+          { direct: true }
+        );
+        assert.equal(proxied, 1, "redirect must re-evaluate NO_PROXY");
+        assert.deepEqual(
+          await defaultOnboardingTransport.fetchJson(
+            "http://remote.invalid/proxied",
+            {}
+          ),
+          { proxied: true }
+        );
+        assert.deepEqual(
+          await defaultOnboardingTransport.fetchJson(origin.url, { proxy: "" }),
+          { direct: true }
+        );
+      }
+    );
+    await assert.rejects(
+      defaultOnboardingTransport.fetchJson(origin.url, {
+        proxy: "socks5://127.0.0.1:1",
+      }),
+      /Unsupported proxy protocol/
+    );
+  } finally {
+    await proxy.close();
+    await origin.close();
+  }
+});
+
+test("transport rejects malformed redirects and keeps body cancellation, timeout and stream errors in scope", async () => {
+  const root = await mkdtemp(join(tmpdir(), "dynamicx-transfer-"));
+  const endpoint = await loopback(
+    http.createServer((req, res) => {
+      if (req.url === "/bad-redirect")
+        return void res.writeHead(302, { location: "http://[" }).end();
+      if (req.url === "/loop")
+        return void res.writeHead(302, { location: "/loop" }).end();
+      if (req.url === "/broken") {
+        res.writeHead(200, { "content-length": "1000" });
+        res.write("partial");
+        setTimeout(() => res.destroy(), 20);
+      } else if (req.url === "/stall") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"value":');
+      } else res.end('{"ok":true}');
+    })
+  );
+  try {
+    for (const [path, message] of [
+      ["/bad-redirect", /Invalid URL/],
+      ["/loop", /Too many redirects/],
+    ] as const) {
+      await assert.rejects(
+        defaultOnboardingTransport.fetchJson(endpoint.url + path, {
+          proxy: "",
+        }),
+        message
+      );
+    }
+    await assert.rejects(
+      defaultOnboardingTransport.fetchJson(endpoint.url + "/stall", {
+        proxy: "",
+        timeoutMs: 80,
+      }),
+      /timed out/
+    );
+    const controller = new AbortController();
+    const pending = defaultOnboardingTransport.fetchJson(
+      endpoint.url + "/stall",
+      { proxy: "", signal: controller.signal }
+    );
+    const cancellation = assert.rejects(pending, /cancelled/i);
+    setTimeout(() => controller.abort(), 40);
+    await cancellation;
+    await assert.rejects(
+      defaultOnboardingTransport.fetchJson(endpoint.url + "/broken", {
+        proxy: "",
+      }),
+      /aborted|reset|premature|terminated/i
+    );
+
+    const destination = join(root, "download.jar");
+    for (const path of ["/stall", "/broken"]) {
+      await assert.rejects(
+        defaultOnboardingTransport.downloadFile(
+          endpoint.url + path,
+          destination,
+          { proxy: "", timeoutMs: 80 }
+        )
+      );
+      assert.equal(existsSync(destination), false);
+      assert.deepEqual(
+        await readdir(root),
+        [],
+        "partial files must be removed"
+      );
+    }
+    const abort = new AbortController();
+    await assert.rejects(
+      defaultOnboardingTransport.downloadFile(endpoint.url, destination, {
+        proxy: "",
+        signal: abort.signal,
+        onProgress: () => abort.abort(),
+      }),
+      /cancelled/i
+    );
+    assert.equal(
+      existsSync(destination),
+      false,
+      "cancelled completed body must not be published"
+    );
+    assert.deepEqual(await readdir(root), []);
+    const result = await defaultOnboardingTransport.downloadFile(
+      endpoint.url,
+      destination,
+      { proxy: "" }
+    );
+    assert.equal(result.bytes, 11);
+    assert.equal(
+      result.sha1,
+      createHash("sha1").update('{"ok":true}').digest("hex")
+    );
+    await rm(destination);
+    await mkdir(destination);
+    await assert.rejects(
+      defaultOnboardingTransport.downloadFile(endpoint.url, destination, {
+        proxy: "",
+      })
+    );
+    assert.deepEqual(
+      await readdir(root),
+      ["download.jar"],
+      "publication errors must not leave temp files or delete destination"
+    );
+    const unwritableParent = join(root, "not-a-directory");
+    await writeFile(unwritableParent, "sentinel");
+    await assert.rejects(
+      defaultOnboardingTransport.downloadFile(
+        endpoint.url,
+        join(unwritableParent, "file"),
+        { proxy: "" }
+      )
+    );
+    assert.equal(await readFile(unwritableParent, "utf8"), "sentinel");
+  } finally {
+    await endpoint.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("fake Java installation executes --installServer for both loaders and rejects partial or failed installs", async () => {
+  for (const version of ["1.21.1", "1.20.1"]) {
+    for (const mode of ["success", "empty", "fail"]) {
+      const root = await mkdtemp(join(tmpdir(), "dynamicx-java-fixture-"));
+      try {
+        const resources = new Resources(root, join(root, ".dynamicx"));
+        await resources.init();
+        const manager = new OnboardingManager(root, resources, () => {}, {
+          transport: installerTransport(),
+          proxy: "",
+          ...(await fakeJava(root, mode)),
+        });
+        const job = manager.startInstall({
+          version,
+          installJavaResources: false,
+          installJavaServer: true,
+        });
+        const finished = await waitForJob(manager, job.id);
+        assert.equal(
+          finished.status,
+          mode === "success" ? "completed" : "failed",
+          finished.error
+        );
+        const status = manager.getStatus().servers.java;
+        assert.equal(status.launchReady, mode === "success");
+        assert.equal(status.runtimeReady, false);
+        assert.equal(status.pluginsReady, false);
+        const serverDir = join(
+          root,
+          ".dynamicx-res/servers/java",
+          `${targetInfo(version).loader}-${version}`
+        );
+        if (mode === "success") {
+          const invocation = JSON.parse(
+            await readFile(join(serverDir, "installer-invocation.json"), "utf8")
+          );
+          assert.equal(invocation.args[0], "-jar");
+          assert.equal(invocation.args.at(-1), "--installServer");
+          assert.match(invocation.cwd, /\.install-/);
+          assert.equal(
+            await readFile(join(serverDir, "eula.txt"), "utf8"),
+            "eula=true\n"
+          );
+          const manifest = JSON.parse(
+            await readFile(join(serverDir, "dynamicx-server.json"), "utf8")
+          );
+          assert.equal(manifest.minecraftVersion, version);
+          assert.equal(manifest.launch.cwd, ".");
+          assert.equal(manifest.pluginsInstalled, false);
+          await rm(join(serverDir, "libraries"), { recursive: true });
+          assert.equal(
+            manager.getStatus().servers.java.launchReady,
+            false,
+            "manifest alone cannot preserve readiness"
+          );
+        } else {
+          assert.equal(existsSync(serverDir), false);
+          assert.match(
+            finished.error!,
+            mode === "empty" ? /generated launch scripts/ : /code 7/
+          );
+        }
+        assert.equal(
+          (await readdir(join(root, ".dynamicx-res/servers/java"))).some(
+            (entry) => entry.includes(".install-")
+          ),
+          false
+        );
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+async function until(check: () => boolean | Promise<boolean>, message: string) {
+  for (let attempt = 0; attempt < 300; attempt++) {
+    if (await check()) return;
+    await new Promise((ok) => setTimeout(ok, 20));
+  }
+  throw new Error(message);
+}
+
+function isRunning(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("fake Java cancellation and timeout kill only job-owned installer trees without publishing", async () => {
+  for (const mode of ["cancel", "timeout"]) {
+    const root = await mkdtemp(join(tmpdir(), "dynamicx-java-lifecycle-"));
+    try {
+      const resources = new Resources(root, join(root, ".dynamicx"));
+      await resources.init();
+      const manager = new OnboardingManager(root, resources, () => {}, {
+        transport: installerTransport(),
+        proxy: "",
+        ...(await fakeJava(root, "hang")),
+        installerTimeoutMs: mode === "timeout" ? 1500 : 60000,
+      });
+      const job = manager.startInstall({
+        installJavaResources: false,
+        installJavaServer: true,
+      });
+      const parent = join(root, ".dynamicx-res/servers/java");
+      const staging = join(parent, `.neoforge-1.21.1.install-${job.id}`);
+      await until(
+        () => existsSync(join(staging, "child-pid.txt")),
+        "fake installer did not start"
+      );
+      const invocation = JSON.parse(
+        await readFile(join(staging, "installer-invocation.json"), "utf8")
+      );
+      const childPid = Number(
+        await readFile(join(staging, "child-pid.txt"), "utf8")
+      );
+      assert.notEqual(invocation.pid, process.pid);
+      assert.notEqual(childPid, process.pid);
+      if (mode === "cancel") manager.cancelJob(job.id);
+      const finished = await waitForJob(manager, job.id);
+      assert.equal(finished.status, mode === "cancel" ? "cancelled" : "failed");
+      if (mode === "timeout") assert.match(finished.error!, /timed out/);
+      await until(
+        () => !isRunning(invocation.pid) && !isRunning(childPid),
+        "job-owned installer tree was not terminated"
+      );
+      await until(
+        () => !existsSync(staging),
+        "job-owned staging was not removed"
+      );
+      assert.equal(existsSync(join(parent, "neoforge-1.21.1")), false);
+      assert.equal(manager.getStatus().servers.java.launchReady, false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("onboarding refuses to alter or execute existing user Java and Bedrock server directories", async () => {
+  for (const edition of ["java", "bedrock"]) {
+    const root = await mkdtemp(join(tmpdir(), "dynamicx-existing-server-"));
+    try {
+      const resources = new Resources(root, join(root, ".dynamicx"));
+      await resources.init();
+      const manager = new OnboardingManager(root, resources, () => {}, {
+        transport: installerTransport(),
+        proxy: "",
+        ...(await fakeJava(root)),
+      });
+      const serverDir = join(
+        root,
+        ".dynamicx-res/servers",
+        edition,
+        edition === "java" ? "neoforge-1.21.1" : "bds-ll"
+      );
+      await put(join(serverDir, "eula.txt"), "user-owned-eula\r\n");
+      await put(join(serverDir, "dynamicx-server.json"), {
+        ready: true,
+        pluginsInstalled: true,
+      });
+      const before = await readdir(serverDir);
+      const job = manager.startInstall({
+        installJavaResources: false,
+        installJavaServer: edition === "java",
+        installBedrockServer: edition === "bedrock",
+        installPlugins: edition === "bedrock",
+      });
+      const finished = await waitForJob(manager, job.id);
+      assert.equal(finished.status, "failed");
+      assert.match(
+        finished.error!,
+        /Refusing to (overwrite or execute|modify)/
+      );
+      assert.deepEqual(await readdir(serverDir), before);
+      assert.equal(
+        await readFile(join(serverDir, "eula.txt"), "utf8"),
+        "user-owned-eula\r\n"
+      );
+      assert.equal(manager.getStatus().servers.java.launchReady, false);
+      assert.equal(manager.getStatus().servers.java.pluginsReady, false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("cancellation after installer download cannot publish or execute the staged installer", async () => {
+  const root = await mkdtemp(join(tmpdir(), "dynamicx-java-pre-cancel-"));
+  try {
+    const resources = new Resources(root, join(root, ".dynamicx"));
+    await resources.init();
+    const manager = new OnboardingManager(root, resources, () => {}, {
+      transport: installerTransport(() => manager.cancelJob()),
+      proxy: "",
+      ...(await fakeJava(root)),
+    });
+    const job = manager.startInstall({
+      installJavaResources: false,
+      installJavaServer: true,
+    });
+    assert.equal((await waitForJob(manager, job.id)).status, "cancelled");
+    const parent = join(root, ".dynamicx-res/servers/java");
+    await until(
+      async () => (await readdir(parent)).length === 0,
+      "cancelled install was published or not removed"
+    );
+    assert.equal(manager.getStatus().servers.java.installed, false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// Public, loopback-only test credentials. Never use this key outside this fixture.
+const LOOPBACK_CERT = `-----BEGIN CERTIFICATE-----
+MIIDJTCCAg2gAwIBAgIUIcdymtnqlOExEXdu0dNpsvvlAmUwDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTIxMjE4MTUyOVoXDTM2MTIw
+OTE4MTUyOVowFDESMBAGA1UEAwwJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEF
+AAOCAQ8AMIIBCgKCAQEA123QKbM5ycEsbh8y5jCsVlGMo5F1k6cbSpEGVRILrOKu
+WzIv7pntKddZeVWZgbA8IJ+ZiVUFuPb1wx7paknsBGmWNX1KhqHGFQVlWakJ0MTZ
+/oQs4+8qp6bh/VLoDq5XLNS/kfpaw3jCKPUGPSG2G9n2jsZWfNkFs2ACpeiIxv9R
+UMh8hW8uEO0NCKlXW8T0PP0PTUuSOj5gbHZh+SAyuGZOP5LIm1dWJMJ2XemRSJwp
+ARws83q9cp33xDndgFO0e1El9LtueL9/zolZTGDXKvZ1omipJoopdkp0e9U0mY51
+Dt8MiWycfnBD2wuaxbd3a1rdMfyUxW6+E9fKp4YbUQIDAQABo28wbTAdBgNVHQ4E
+FgQUXCoEVBfw3C2MQkCYNPEYGLxcrKwwHwYDVR0jBBgwFoAUXCoEVBfw3C2MQkCY
+NPEYGLxcrKwwDwYDVR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SH
+BH8AAAEwDQYJKoZIhvcNAQELBQADggEBAMcF7ezwasl1lIR633gnCrqEL1MueoLJ
+tvPPjr17kC80UVZVxE13Ge/8L7dBNQveFOv7Mwa8ePXArYfwNpQaTwnmV3qbwTH7
+RgCq0laXn89oChm9B3/V2QlbLMdPuej//ue9ATF7XQSmMNBVHJVIu73mC8HADtq2
+cWmovxCb4Tyj8FIsA4YasyfijOv0LIBZ971sw18MNWuoBUJQ9wQEj2xWEmnl+c36
+Z1IenWQA4I25wyKlabH6+MeAqUWtlp3bFaOKCYCMZ9iz46WFaCPVMsKuYVgC5y/a
+Ig3M69zcdi/dhCx5EQhG1TZdyMKhxynh1IEsB4so8KKxOCQm6DvXzV0=
+-----END CERTIFICATE-----`;
+const LOOPBACK_KEY = `-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDXbdApsznJwSxu
+HzLmMKxWUYyjkXWTpxtKkQZVEgus4q5bMi/ume0p11l5VZmBsDwgn5mJVQW49vXD
+HulqSewEaZY1fUqGocYVBWVZqQnQxNn+hCzj7yqnpuH9UugOrlcs1L+R+lrDeMIo
+9QY9IbYb2faOxlZ82QWzYAKl6IjG/1FQyHyFby4Q7Q0IqVdbxPQ8/Q9NS5I6PmBs
+dmH5IDK4Zk4/ksibV1YkwnZd6ZFInCkBHCzzer1ynffEOd2AU7R7USX0u254v3/O
+iVlMYNcq9nWiaKkmiil2SnR71TSZjnUO3wyJbJx+cEPbC5rFt3drWt0x/JTFbr4T
+18qnhhtRAgMBAAECggEADHGpx5mJv1oVlfA0FtCS8+gsBpAddD+qjOkfA4T9AFSW
+cRV6Eqn45XosufHe4dCV+JB05FZGnq5Co1htb+1V4SoJj4zC5E9YoNg58tmX2TkL
+GppJ+Yn+3cZUYYy2Hjr7NXoTQtHCXRjkUPdZD+jwRbWWeh2CMMix0psQ1sKS5rkM
+9drvrQaGWHhFuSwzz2yRBfW5hXGcHxD8l+v6//nqesaliQ/z5jZSDT+y68P2Ex63
+oJF5LZSgPZC18ePZ31oTAb3MqwvolRqUq+AgMpFV6SIJFfxsz1jxglC92hp4qXaX
+3CluWWUWdV3eq6SxGBJttdkyJlI+Zv+JdtM2c2CXkQKBgQD/XJo9peHB6lizYo7G
+2J+jVQoojmNfP+h4UtbbsJS5vrreWves7IxWeRkvRULcItONYAWo65nAdNBm9vyP
+vf7yu/GESvtWKEzarwwaScJ1uj+qWExEQQ/zfISegHUF6VTYq3twmNB8xqBLIzi3
+1og/xOfDmm0djI+DxAuBM3xopQKBgQDX96iyyFJLYE+Kn4yfuvRqoo/HIbIyhsJ8
+5odSFLp2bSl9Hy4OfCxWDgw40aHIKrYvtJRKQQ53Q6lOtym1gJrKXukVFZIi1xM+
+U7VS2DpPgsuyj3VD45P8L2dgh8kJhb1/+vs1gIc3Mp3zQD2uhQC1ByhUwApPqyjn
+94avB2i8PQKBgQDr8RrORRufeTC1piW3kmWFm0hEirNESZ84tYmx+KiiKpksY66e
+Rv2v1Dox0/PfxAnlgUgZeH5aNVRtHl3jTjBnBMI1crZhN+Ey2TP8ghQ7hHfYo7bs
+BZWAapd6f8QgTyPHAkKOmZNhBoEKi6OXMJA5I2zk7SVOfRYJMDVVDkYvxQKBgQC0
+xQ/n1dVMUmlB1xqV+J7tQvSl8YZ+1F2mvi82fTM2PVkk6hxa84UI4ulIBfAs49Nr
+SvN008+P9Iqa4KWAzwzBp3/hrhSMJQpueRKlLWhhdVGbPIkjMjKEPAmDuySDW/aq
+USJEPjjv8uZS3crDcYCOBlez2KrI1LOAtqd9ie4Y4QKBgD7tnklCy0hXhpoOtk3J
+vqOdOQ9tQymbdDATDP8F40F0bIrKehAtNXp4nBgyEf9Ugiz7GyykqsyLgu93S7rR
+slJ6rPCgIjMtH/dIh2/LTzh5itfePuqNlEwgwDiVsYKpGi74R44f+TTUCYtMiAqA
+o01BNclUnwag6RgzRKJ8X+Ow
+-----END PRIVATE KEY-----`;
+
+test("transport validates HTTPS directly and through authenticated HTTP(S) CONNECT proxies", async () => {
+  const savedCAs = tls.getCACertificates("default");
+  tls.setDefaultCACertificates([...savedCAs, LOOPBACK_CERT]);
+  const credentials = { key: LOOPBACK_KEY, cert: LOOPBACK_CERT };
+  const origin = await loopback(
+    https.createServer(credentials, (req, res) => {
+      assert.equal(
+        req.headers["proxy-authorization"],
+        undefined,
+        "proxy credentials must not reach the origin"
+      );
+      if (req.url === "/redirect")
+        res.writeHead(302, { location: "/final" }).end();
+      else res.end('{"secure":true}');
+    })
+  );
+  try {
+    assert.deepEqual(
+      await defaultOnboardingTransport.fetchJson(origin.url, { proxy: "" }),
+      { secure: true }
+    );
+    for (const secureProxy of [false, true]) {
+      const server = secureProxy
+        ? https.createServer(credentials)
+        : http.createServer();
+      let connections = 0;
+      server.on("request", (_req, res) => res.end('{"httpsProxy":true}'));
+      server.on("connect", (req, client, head) => {
+        connections++;
+        assert.equal(
+          req.headers["proxy-authorization"],
+          `Basic ${Buffer.from("alice:secret").toString("base64")}`
+        );
+        assert.equal(req.url, `127.0.0.1:${origin.port}`);
+        const upstream = net.connect(origin.port, "127.0.0.1", () => {
+          client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+          if (head.length) upstream.write(head);
+          client.pipe(upstream).pipe(client);
+        });
+        upstream.on("error", () => client.destroy());
+        client.on("error", () => upstream.destroy());
+        client.on("close", () => upstream.destroy());
+      });
+      const proxy = await loopback(server);
+      try {
+        const proxyUrl = proxy.url.replace("//", "//alice:secret@");
+        await withProxyEnvironment({ HTTPS_PROXY: proxyUrl }, async () => {
+          assert.deepEqual(
+            await defaultOnboardingTransport.fetchJson(
+              origin.url + "/redirect",
+              {}
+            ),
+            { secure: true }
+          );
+        });
+        assert.equal(
+          connections,
+          2,
+          "HTTPS redirects must recreate authenticated tunnels"
+        );
+        if (secureProxy)
+          assert.deepEqual(
+            await defaultOnboardingTransport.fetchJson(
+              "http://remote.invalid/",
+              { proxy: proxyUrl }
+            ),
+            { httpsProxy: true }
+          );
+      } finally {
+        await proxy.close();
+      }
+    }
+    const deniedServer = http.createServer();
+    deniedServer.on("connect", (_req, socket) =>
+      socket.end(
+        "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"
+      )
+    );
+    const denied = await loopback(deniedServer);
+    try {
+      await assert.rejects(
+        defaultOnboardingTransport.fetchJson(origin.url, {
+          proxy: denied.url,
+          timeoutMs: 1000,
+        }),
+        /CONNECT failed with HTTP 407/
+      );
+    } finally {
+      await denied.close();
+    }
+  } finally {
+    await origin.close();
+    tls.setDefaultCACertificates(savedCAs);
   }
 });
