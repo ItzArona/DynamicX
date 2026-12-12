@@ -109,7 +109,7 @@
 | `dry_run_inspect` | 按 `projectId` 与 `runId` 检查持久化任务、实际命令/方块观测及有界日志；支持重启后检查和事件/日志分页。                                                                                                                                                                                         |
 | `dry_run_cancel`  | 按 `projectId` 与 `runId` 取消排队或运行中的任务；仅停止该任务独占的隔离服务器，不启动或停止原服务器，不修改项目。                                                                                                                                                                             |
 
-`dry_run` 的 `ticks` 为 1..1200（默认 40），`timeoutMs` 为 1000..300000（默认 180000）；`expectedUpdatedAt` 可防止捕获过期版本。`inputs` 与 `commands` 各最多 256 项，条目的 `tick` 为 0..1199；`commands` 只能是单行、无 NUL、长度 1..32767 的实际命令，`observe` 最多 64 个坐标。`includeEntities` 默认 false，包含实体或执行影响实体的命令前须取得对话授权。`dry_run_inspect` 的 `afterSequence` 与 `logOffset` 从 0 开始，`limit` 为 1..100（默认 100）；任务读取及取消均校验项目归属。隔离副本不等于操作系统级网络沙箱，结果也不声称覆盖所有游戏事件。
+`dry_run` 的 `ticks` 为 1..1200（默认 40），`timeoutMs` 为 1000..300000（默认 180000）；`expectedUpdatedAt` 可防止捕获过期版本。`inputs` 与 `commands` 各最多 256 项，条目的 `tick` 为 0..1199 且必须小于本次 `ticks`；`commands` 只能是单行、无 NUL、长度 1..32767 的实际命令，`observe` 最多 64 个坐标。Bedrock 另在准备世界前检查每条实际命令不超过 4096 UTF-8 字节、原生请求整体不超过 64 KiB；Java RCON 命令不超过 32767 UTF-8 字节。`includeEntities` 默认 false，包含实体或执行影响实体的命令前须取得对话授权。`dry_run_inspect` 的 `afterSequence` 与 `logOffset` 从 0 开始，`limit` 为 1..100（默认 100）；任务读取及取消均校验项目归属。隔离副本不等于操作系统级网络沙箱，结果也不声称覆盖所有游戏事件。
 
 ## 导出
 
