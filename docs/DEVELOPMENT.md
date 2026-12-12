@@ -67,7 +67,7 @@ npm run test:browser
 
 浏览器检查需要已有 `amv-playwright`、兼容 Chromium 及官方资源，不属于使用合成资源的通用 CI。报告中的 `renderer` 区分 WebGL 与 Canvas 后备路径；后备路径通过不能证明 Three.js 渲染正确。维护渲染代码时，两条路径需要分别验收。
 
-文件格式测试不启动官方 Minecraft。`.mcstructure` / `.mcworld` 的游戏内状态、实体、红石和命令行为，需要在对应 Bedrock 版本中验证；dry-run 的 `completed` 只代表受支持子集结束。
+通用格式测试和无官方素材 CI 不替代实际游戏验收。`dry_run` 已接入真实专用服务器：按 [USAGE.md](USAGE.md#真实服务器-dry-run) 安装精确版本和加载器，验证项目世界在独立临时进程中启动、命令与方块证据、取消/超时清理，以及原安装目录不变。Java 安装和临时副本保留 `eula=true` 自动接受。自然游戏刻不是暂停/步进；`completed` 代表执行结束，不是完整机制或事件覆盖的通过判定。`.mcstructure` / `.mcworld` 的导入、方块状态、实体与红石行为仍应关联目标版本的实测证据。
 
 独立 LevelDB 读取检查可以针对解压后的世界副本运行：
 

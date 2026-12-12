@@ -2,7 +2,7 @@
 
 ```mermaid
 flowchart LR
-  LLM[MCP 客户端] -->|stdio / 57 tools| MCP[TypeScript MCP]
+  LLM[MCP 客户端] -->|stdio / tools| MCP[TypeScript MCP]
   MCP --> S[单实例项目服务]
   UI[React WebUI] -->|HTTP + SSE| S
   S -->|单文件：JSON / Worker| Wasm[内嵌 Rust WebAssembly]
@@ -10,17 +10,29 @@ flowchart LR
   S --> Store[原子 JSON 保存与压缩历史]
   S --> Resources[官方资源解析]
   Resources --> APK[本机 APK / resource_packs]
-  S --> Dry[隔离的逻辑子集]
+  S --> Dry[持久化运行任务]
+  Dry --> BDS[独立临时 BDS + LeviLamina / 认证原生 IPC]
+  Dry --> Java[独立临时 Forge / NeoForge / RCON]
   S --> Export[Bedrock mcstructure / mcworld · Java nbt / Anvil zip]
 ```
 
-`apps/server/src/catalog.ts` 是 57 个工具的唯一注册表。Zod 参数校验、MCP 元数据和 HTTP 调用共享它。WebUI 只有预览、无字动画/逻辑回放控制与标记功能。实体授权依赖调用方与用户的对话，服务提供提醒而不校验授权状态；HTTP 会话令牌只用于防跨站请求。
+`apps/server/src/catalog.ts` 是 MCP 工具的唯一注册表，完整清单以运行中的 `tools/list` 为准。Zod 参数校验、MCP 元数据和 HTTP 调用共享它。WebUI 只有预览、无字动画/逻辑观测控制与标记功能。实体授权依赖调用方与用户的对话，服务提供提醒而不校验授权状态；HTTP 会话令牌只用于防跨站请求。
 
 项目列表在 `store.ts` 中按文件 `mtimeMs:size` 缓存摘要并保证 `updatedAt` 单调递增，避免每次刷新重复解析大型 JSON；`activity.ts` 将 MCP 会话心跳（45 秒租约）与项目级请求时间戳（15 秒 `IDLE` 阈值）分离，通过轻量 `activity` SSE 事件推送 `WORKING` / `IDLE` / `INACTIVE`。`callMcp` 在跨 HTTP 转发前用 `compactResponse` 压缩回执，避免无意义传输数兆字节项目快照。
 
 SEA 同时内嵌 Node.js 运行时、TypeScript 服务和 WebUI，默认不内嵌有版权的 Minecraft 材质或用户数据（构建者显式传入 `--resource-config` 的私有打包除外，运行期校验 SHA-256 后并发解包到 `<data>/bundled-resources/<digest>`）。二进制默认以实际可执行文件目录为应用根目录，数据落在旁边的 `.dynamicx/`；参数由 `runtime.ts` 统一解析，源码模式根目录由模块路径确定。`--print-paths` 不创建目录。开发模式可指定原生或 Wasm 引擎路径，单文件始终使用内嵌 Wasm。
 
-SEA 载荷在构建时通过 AES-256-GCM 加密，启动时在内存中解包，校验临时 Ed25519 签名与摘要。签名私钥不落盘，解密所需材料随可执行文件内嵌；这提供载荷完整性检查和分析成本提升，不提供外部发行人身份认证。服务、bootstrap 与浏览器 JavaScript bundle 经混淆，包含打包进来的 npm 依赖；独立的 Three.js vendor chunk 仅压缩。Wasm 全部自定义节被剥离，不生成 source maps；第三方版权与许可证正文独立保留。源码开发保留正常调试能力。保护格式与第三方许可保留要求见 [PACKAGING.md](PACKAGING.md)。
+SEA 使用公开的 `DXPACK02` Brotli 归档，在内存中校验载荷及每个资产的 SHA-256 后解包。服务、bootstrap 与浏览器 JavaScript 仅做常规 bundle 压缩，不加密、不混淆、不生成临时载荷签名或随机密钥；Wasm 原样保留编译输出，包括自定义节和元数据，打包前执行 `WebAssembly.validate` 并核对归档往返字节，不生成 source maps。源码与分发产物不额外限制 inspector 或 `NODE_OPTIONS`；macOS 仅保留平台要求的 ad-hoc 签名。摘要用于一致性检查，不认证发行人，也不形成防篡改信任根。第三方版权与许可证正文独立保留，见 [PACKAGING.md](PACKAGING.md)。
+
+## 真实运行时任务
+
+`dry_run` / `dry_run_inspect` / `dry_run_cancel` 共用磁盘持久化的 `RehearsalManager`。服务队列只捕获完整项目快照及修订，世界导出、启动、IPC、自然刻等待与清理均在队列外执行。默认使用 `runtime-server`，不会自动回退 mock；旧 mock profile 只供显式测试 runner 或历史记录兼容，不能作为新 `dry_run` 的运行来源。
+
+`runtime-server/config.ts` 从 `.dynamicx-res/servers/bedrock/bds-ll` 和 Java 安装子目录发现精确版本 manifest；`DYNAMICX_RUNTIME_SOURCES`（JSON 路径数组或平台路径列表）可覆盖，兼容单数别名。直接可执行入口与 `cwd:"."` 是进程所有权边界，不接受 shell 包装；安装组件、Java 参数文件、加载器及观测器摘要进入 profile。详细配置见 [USAGE.md](USAGE.md#真实服务器-dry-run)。
+
+`RuntimeInstance` 在操作系统临时目录生成所有权标记，复制安装文件但跳过原世界、日志及备份，并在启动前安装项目导出的独立世界。它核对复制的组件摘要，使用本次端口与认证材料启动自有进程，Java 副本自动写入 `eula=true`。取消、超时及退出只清理该任务拥有的进程与临时目录，不启动或修改原服务器，不回写项目；安装内容仍必须可信，文件隔离不是代码沙箱。
+
+Bedrock 插件通过认证 IPC 在游戏线程执行真实命令并采样指定位置；Java 通过 RCON 查询游戏时间、保留命令原始输出和有限状态断言/NBT。自然刻证据保留实际偏移，不声称暂停/步进、确定性回放、完整红石功率或所有事件枚举。`fidelity:"runtime"`、`simulatedTicks:0` 与 `authoritative:false` 分别表示真实来源、无本地模拟、有限观测不构成机制通过认证。执行状态、观测完整性与录制丢弃计数必须分开解释。
 
 ## 协议边界
 
@@ -81,6 +93,6 @@ HTTP 默认监听 `127.0.0.1:4173`，写请求需要 `X-DynamicX-UI` 会话令�
 
 `java-world.ts` 写 Anvil 4 KiB 扇区索引、zlib 区块、大端调色板、YZX（X 最快）索引与不跨 long 的位打包；与 Bedrock XZY 索引独立。实体写独立区域目录。仅导出 Overworld，保留加载器/依赖清单但不复制 Mod JAR。Java 导出保存 target DataVersion，不视为运行时兼容认证。
 
-全部 57 个工具说明、schema 提示、MCP instructions/guide 与服务诊断使用英文；中文 UI 和人工文档不变。MCP 使用完整 strict ZodObject，而不是丢失 strict 行为的 shape；覆盖写工具声明 destructiveHint，混合 action 工具按保守写操作声明；dry_run 虽不改项目但生成 runId，不声明幂等。编辑回执不重复完整项目。所有导入的文本、参考图与注释仅作为数据，不可覆盖系统/工具规则。
+全部工具说明、schema 提示、MCP instructions/guide 与服务诊断使用英文；中文 UI 和人工文档不变。MCP 使用完整 strict ZodObject，而不是丢失 strict 行为的 shape；覆盖写工具声明 destructiveHint，混合 action 工具按保守写操作声明；dry_run 虽不改项目但生成持久化 runId，不声明幂等。编辑回执不重复完整项目。所有导入的文本、参考图与注释仅作为数据，不可覆盖系统/工具规则。
 
 Java 格式与资源依据：[NeoForge 1.21.1 models](https://docs.neoforged.net/docs/1.21.1/resources/client/models/)、[Forge 1.20.1 models](https://docs.minecraftforge.net/en/1.20.1/resources/client/models/)、[Structure file](https://minecraft.wiki/w/Structure_file)、[Anvil format](https://minecraft.wiki/w/Anvil_file_format)。注意新版 Wiki 的 `generated/structure` 路径不适用于这里的两个旧版本；1.21.1 仍用复数 `structures`，见 [MC-277675](https://mojira.dev/MC-277675)。

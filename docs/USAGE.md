@@ -124,7 +124,7 @@ node scripts/fetch-java-resources.mjs 1.20.1 --reports
 - `export_world`：ZIP 内为真实 Anvil `region/*.mca`、独立 `entities/*.mca`、gzip `level.dat` 与项目备份。解压为 `.minecraft/saves` 下的世界目录再打开；高度 -64..319，最多 4096 个非空/出生点区块。新生成区域为无结构的虚空超平坦，灯光和高度图由游戏重算。
 - 结构备份还写入 `generated/dynamicx/structures/building.nbt`（这两个版本均为复数；1.21 的单数改名只影响 datapack），可用 `dynamicx:building` 加载。
 
-Java `dry_run` 会明确拒绝。自定义维度、动态注册表、Mod 逻辑、计划刻、实体行为与精确光照不在模拟范围；实体 Passengers / Leash 引用因无法安全重建 UUID/坐标会拒绝而非静默损坏；文件格式测试与资源检查不等于在 Forge/NeoForge 游戏内验收。Java `waterlogged` 作为原生属性保留，Bedrock 独立第二流体层限制不适用于这一属性。
+Java `dry_run` 使用已安装且版本完全一致的 Forge / NeoForge 专用服务器，在独立世界副本中实际执行；安装与参数见下文。自定义维度、动态注册表及 Mod 行为取决于实际安装的服务端与 Mod，不从资源预览推断。实体 Passengers / Leash 引用因无法安全重建 UUID/坐标会拒绝而非静默损坏；文件格式测试与资源检查不等于在游戏内验收。Java `waterlogged` 作为原生属性保留，Bedrock 独立第二流体层限制不适用于这一属性。
 
 ## 预览、标注与复用
 
@@ -132,7 +132,7 @@ WebUI 为人类提供单一可收起右侧栏、项目选择与双铭牌（施�
 
 施工状态基于关联到该项目的活跃 MCP 会话：15 秒内有针对该项目的 MCP 请求显示 `WORKING`，超过 15 秒无新请求但会话心跳仍存活（45 秒租约）显示 `IDLE`，无关联活跃会话显示 `INACTIVE`。状态变更通过轻量 SSE 事件局部刷新，不会触发完整场景重载。
 
-点击无字播放/暂停按钮可在 Three.js 视口中预览官方序列帧动态材质（如水流、岩浆）、矿车沿连通铁轨往返运动、带 `Motion` NBT 的实体示意位移，以及（对不超过 10 万方块的 Bedrock 电路项目）自动回放受支持 `dry_run` 红石/命令激活轨迹；播放过程只读，不修改项目方块或实体，也非完整游戏物理/碰撞/流体传播模拟。
+点击无字播放/暂停按钮可在 Three.js 视口中预览官方序列帧动态材质（如水流、岩浆）、矿车沿连通铁轨往返运动与带 `Motion` NBT 的实体示意位移。Bedrock 电路项目可请求 `dry_run` 取得真实服务器观测，前提是本机已经安装匹配运行时；没有运行时会报错，不回退逻辑 mock。材质和实体示意动画本身不运行游戏物理；有限位置采样也不是完整世界状态回放。预览和隔离运行均不修改保存的项目。
 
 无 WebGL 时使用同样官方纹理的等角预览，支持平移、缩放、旋转、剖层与选取；部分非立方体形状简化，最多显示 40000 个表面方块，不支持材质/实体动态与逻辑回放预览。它不改变项目数据。
 
@@ -166,13 +166,53 @@ NBT 使用 `{type,value}`，以下为 Bedrock 示例（Java 使用上一节的�
 
 实体操作采用对话授权，要求调用方获得用户明确同意。服务在 MCP instructions、工具说明和结果中提供提醒，不校验授权令牌，也不设置授权按钮或有效期。`includeEntities` 默认 false，只决定是否包含数据，不是授权证明。HTTP 的 Host / Origin / 会话令牌检查用于防跨站请求，与实体政策无关。
 
-## Dry-run 与导出限制
+## 真实服务器 Dry-run
 
-`dry_run` 仅适用于 Bedrock，在项目副本中运行，始终返回 `authoritative:false`；不修改项目，也不启动 Minecraft。
+`dry_run` 捕获项目修订，导出世界，再复制已安装的匹配专用服务器到操作系统临时目录，使用独立端口、独立世界和本次任务拥有的进程实际执行。Bedrock 通过 LeviLamina 原生插件的认证 IPC 提交命令并读取方块；Java Forge / NeoForge 通过 RCON 保留命令输出、游戏时间和有限位置断言/NBT 观测。原服务端目录不会被启动，原世界不会被复制或改写；运行结束、超时或取消后清理本次临时副本，不回写项目。
 
-支持同层红石线、信号衰减、电源及手动输入、定向中继延迟、红石灯、部分命令链，以及 `say`、`setblock`、`fill`、`testforblock`、`execute if/unless block ... run ...` 命令。支持绝对和 `~` 坐标；单次最多 1200 刻、10000 次命令执行。
+### 安装发现与配置
 
-活塞、观察者、比较器、火把、坡面布线、侧锁、强弱充能、流体、实体 AI、随机刻、区块加载和复杂命令语法不受完整模拟。不支持项报告为 `incomplete`；`completed` 仅表示子集运行结束。按钮自动复位也需通过输入时序明确指定。
+先使用 WebUI 引导安装服务端，或提供自己已完整安装的服务端目录。默认发现 `.dynamicx-res/servers/bedrock/bds-ll` 与 `.dynamicx-res/servers/java/` 下的非隐藏子目录；`DYNAMICX_RES_ROOT` 可覆盖资源根目录。服务启动时读取安装信息，新增或修改安装后重启服务。
+
+`DYNAMICX_RUNTIME_SOURCES` 可显式覆盖发现目录，值为 JSON 路径数组，或以平台路径分隔符分隔的路径列表（Windows 为 `;`，Unix 为 `:`）。兼容单数别名 `DYNAMICX_RUNTIME_SOURCE`，复数优先。相对路径以应用根目录为基准。Windows PowerShell 示例：
+
+```powershell
+$env:DYNAMICX_RUNTIME_SOURCES = '[".dynamicx-res/servers/bedrock/bds-ll"]'
+.\dynamicx.exe --http
+```
+
+每个安装根目录提供 `dynamicx-runtime.json`，也兼容 `dynamicx-server.json` 和 `dynamicx-bedrock-runtime.json`（按此顺序选取）。manifest 必须声明**实际安装的精确游戏版本**，不能将较新服务器登记为旧版；只会选择与 `project.version` 完全一致的 profile。Bedrock 示例：
+
+```json
+{
+  "kind": "bedrock-ll",
+  "gameVersion": "1.26.0.2",
+  "installed": true,
+  "launch": {
+    "command": "bedrock_server_mod.exe",
+    "args": [],
+    "cwd": "."
+  },
+  "plugin": "mods/DynamicXBedrockRehearsal/DynamicXBedrockRehearsal.dll"
+}
+```
+
+该目录还须有匹配的 BDS、`mods/LeviLamina/LeviLamina.dll`、加载器 `manifest.json` 与 DynamicX 原生插件。Bedrock 的可执行文件和插件必须位于安装目录内，路径不能逃逸或指向符号链接；上例只适用于实际安装了对应版本及 Windows 组件的目录。
+
+Java manifest 使用 `kind:"java"`、精确 `gameVersion`，以及安装器生成的直接 `launch` 配置。`launch.command` 为 Java 可执行文件绝对路径、安装内路径，或经 PATH 解析的 `java` / `java.exe`；`launch.args` 包含安装器生成的 `@libraries/...` 参数文件，并保留 JVM 参数、加载器入口和 `nogui`。只能省略 `cwd` 或设为 `"."`，不接受 `.cmd` / `.bat` / `.ps1` / `.sh` 包装脚本。Forge 1.20.1 使用 Java 17，NeoForge 1.21.1 使用 Java 21；Mod 与其依赖须实际安装在服务端内，不从材质资源导入中生成。安装引导及隔离 Java 副本继续自动写入 `eula=true`，无需额外确认开关；使用者仍须遵守 Minecraft EULA。
+
+`GET /api/status` 的 `dryRun.profiles` 提供发现的版本、加载器和运行文件 SHA-256，`dryRun.diagnostics` 提供缺失组件诊断。没有匹配安装时返回 `RUNTIME_UNAVAILABLE`；不会启动占位程序，也不会用旧子集模拟成功结果。安装 manifest 和摘要用于选择与核对本机组件，不是来源认证；只应使用可信的服务器、Mod 和插件，临时目录隔离不是恶意代码沙箱。
+
+### 调用、检查与取消
+
+- `dry_run`：必填 `projectId`，`ticks` 为 1..1200（默认 40），`timeoutMs` 为 1000..300000（默认 180000）。可传 `expectedUpdatedAt` 固定项目修订，或用 `profileId` 选择已发现的匹配安装。
+- `commands:[{tick,command}]` 在相对游戏刻执行实际命令；`inputs:[{pos,powered,tick}]` 将已有拉杆、按钮或红石块输入转换为实际 `setblock` 命令。两类合计最多 256 项，`tick` 必须小于请求刻数。按钮复位需要显式时序输入，不能把输入视作玩家交互的精确复刻。
+- `observe` 最多指定 64 个方块坐标，省略时观察项目最前面的至多 64 个方块。返回实际采样，不伪造未知方块、功率或完整事件流。`includeEntities` 默认 false；导入实体或执行影响实体的命令前，调用方须取得对话授权。
+- `wait:false` 立即返回持久化 `runId`；`dry_run_inspect {projectId,runId,afterSequence,limit,logOffset}` 分页读取事件和有界日志，记录跨服务重启保留。`dry_run_cancel {projectId,runId}` 取消该项目任务，只停止其拥有的隔离服务器，不影响其他实例。长任务不会占用全局编辑队列。
+
+服务器按自然游戏刻运行，不提供暂停/步进或确定性回放；请求刻偏移与实际执行刻均保留，不能承诺精确墙钟时序。结果 `fidelity:"runtime"`、`simulatedTicks:0` 表示证据来自实际运行；`authoritative:false` 表示有限观测不构成所有机制通过的认证。`executionStatus` / `status` 的 `completed` 只表示执行结束，须同时检查观测完整性、命令输出、`blockObservation`、日志和运行来源。Java 当前保留已知状态断言及方块实体输出，不枚举未知的完整方块状态。
+
+## 导出限制
 
 `.mcstructure` 使用 Bedrock 小端未压缩 NBT 格式 1，支持状态、调色板、方块实体及可选实体。`.mcworld` 包含原生 LevelDB 日志 / MANIFEST / CURRENT、子区块、`level.dat`、实体数据和结构备份，并非修改文件后缀。世界高度 `-64..319`，最多 4096 个占用区块；总边界超过结构体积限制时省略额外结构备份，数据库仍保留建筑。
 
