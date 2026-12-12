@@ -238,10 +238,11 @@ async function loadArea(
       ...(cloneJson(result) as JsonObject),
       source: "bedrock-native",
     });
-    if (result.success !== true)
+    if (result.succeeded !== true)
       throw runtimeError(
         "WORLD_PREPARATION_FAILED",
-        "Runtime rejected the project ticking area"
+        "Runtime rejected the project ticking area: " +
+          JSON.stringify(result.messages ?? [])
       );
   }
 }
@@ -608,23 +609,49 @@ export async function createRuntimeBackend(
                 "Requested terminal block observation is missing"
               );
             const results = result.commandResults
-              .slice()
+              .map((evidence: any) => {
+                const index = integer(
+                  evidence.index,
+                  0,
+                  scenario.commands.length - 1,
+                  "native command index"
+                );
+                const planned = scenario.commands[index];
+                if (
+                  evidence.tickOffset !== planned.tickOffset ||
+                  typeof evidence.succeeded !== "boolean"
+                )
+                  throw runtimeError(
+                    "IPC_EVIDENCE_INCOMPLETE",
+                    "Native command evidence does not match the captured scenario"
+                  );
+                return {
+                  ...(cloneJson(evidence) as JsonObject),
+                  command: planned.command,
+                };
+              })
               .sort(
                 (a: any, b: any) => actualTick(a.tick) - actualTick(b.tick)
+              );
+            if (
+              new Set(results.map((evidence: any) => evidence.index)).size !==
+              scenario.commands.length
+            )
+              throw runtimeError(
+                "IPC_EVIDENCE_INCOMPLETE",
+                "Duplicate or missing command evidence"
               );
             for (const command of results)
               await emit(
                 Math.max(0, actualTick(command.tick) - baseline),
                 "tick-boundary",
                 "observation",
-                {
-                  source: "bedrock-native",
-                  ...(cloneJson(command) as JsonObject),
-                }
+                { source: "bedrock-native", ...command }
               );
             final = {
               source: "bedrock-native",
               ...(cloneJson(result) as JsonObject),
+              commandResults: results,
               observedTicks: endTick - startTick,
               requestedTicks: scenario.ticks,
               blockObservation: {

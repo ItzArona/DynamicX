@@ -442,7 +442,8 @@ export class RuntimeInstance {
     this.ipc?.close();
     this.rcon?.close();
     if (this.child && !this.dead) {
-      this.child.stdin.write("stop\n");
+      if (!this.child.stdin.destroyed && this.child.stdin.writable)
+        this.child.stdin.write("stop\n");
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([
         this.exited,
@@ -459,7 +460,7 @@ export class RuntimeInstance {
       if (!this.dead)
         throw runtimeError(
           "RUNTIME_CLEANUP_FAILED",
-          "Owned child has not exited; temporary world is preserved and slot must remain occupied"
+          "Owned child has not exited; temporary world is preserved and the runtime queue is blocked"
         );
     }
     await this.logTail;
@@ -472,6 +473,7 @@ export class RuntimeInstance {
         !info.isDirectory() ||
         info.isSymbolicLink() ||
         (await realpath(this.root)) !== this.root ||
+        marker.schemaVersion !== 1 ||
         marker.sessionId !== this.sessionId ||
         marker.ownerPid !== process.pid
       )

@@ -63,19 +63,34 @@ export class Service extends EventEmitter {
   private closed = false;
   private queue: Promise<unknown> = Promise.resolve();
   engineReady = false;
+  private closePromise?: Promise<void>;
   constructor(
     readonly root: string,
     readonly data: string,
     readonly port: number,
-    private runtimeOptions: RuntimeServerOptions & { runner?: RehearsalRunner } = {}
+    private runtimeOptions: RuntimeServerOptions & {
+      runner?: RehearsalRunner;
+    } = {}
   ) {
     super();
     this.engine = new Engine(root);
     this.store = new ProjectStore(data);
     this.resources = new Resources(root, data);
-    this.onboarding = new OnboardingManager(root, this.resources, (event) =>
-      this.emit("change", event)
-    );
+    this.onboarding = new OnboardingManager(root, this.resources, (event) => {
+      this.emit("change", event);
+      const job = event.job as { status?: string } | undefined;
+      if (
+        event.type === "resources" ||
+        (event.type === "onboarding" && job?.status === "completed")
+      ) {
+        void this.rehearsal
+          ?.refreshRuntimeProfiles()
+          .then(() => this.emit("change", { type: "runtime-profiles" }))
+          .catch((error) =>
+            process.stderr.write(`Runtime discovery: ${String(error)}\n`)
+          );
+      }
+    });
     this.collaboration = new CollaborationData(data, this.engine);
     this.addons = new Addons(data);
   }
@@ -116,12 +131,24 @@ export class Service extends EventEmitter {
           "Obtain explicit conversational user authorization before using entities; no technical token gate exists.",
       },
       limits: { maxBlocks: 1_000_000, maxVolume: 4_000_000, maxHistory: 20 },
-      dryRun: { fidelity: "runtime", authoritative: false, profiles: this.rehearsal?.profiles ?? [], diagnostics: this.rehearsal?.runtimeDiagnostics ?? [], stepping: false, persistence: "disk" },
+      dryRun: {
+        fidelity: "runtime",
+        authoritative: false,
+        profiles: this.rehearsal?.profiles ?? [],
+        diagnostics: this.rehearsal?.runtimeDiagnostics ?? [],
+        stepping: false,
+        persistence: "disk",
+      },
     };
   }
   call(name: string, args: unknown): Promise<any> {
-    if (this.closed) return Promise.reject(new Error('Service is closed'));
-    if (name === 'dry_run' || name === 'dry_run_inspect' || name === 'dry_run_cancel') return this.callRuntime(name, args);
+    if (this.closed) return Promise.reject(new Error("Service is closed"));
+    if (
+      name === "dry_run" ||
+      name === "dry_run_inspect" ||
+      name === "dry_run_cancel"
+    )
+      return this.callRuntime(name, args);
     return this.shortQueue(() => this.dispatch(name, args));
   }
   private shortQueue<T>(action: () => Promise<T>): Promise<T> {
@@ -130,43 +157,92 @@ export class Service extends EventEmitter {
     return result;
   }
   private runtimeManager(): Promise<RehearsalManager> {
-    if (!this.rehearsalOpening) this.rehearsalOpening = RehearsalManager.open({ dataRoot: this.data, runner: this.runtimeOptions.runner, runtime: { ...this.runtimeOptions, root: this.root, prepareWorld: this.runtimeOptions.prepareWorld ?? ((project, signal) => this.prepareRuntimeWorld(project, signal)) } }).then(manager => { this.rehearsal = manager; return manager; });
+    if (!this.rehearsalOpening)
+      this.rehearsalOpening = RehearsalManager.open({
+        dataRoot: this.data,
+        runner: this.runtimeOptions.runner,
+        runtime: {
+          ...this.runtimeOptions,
+          root: this.root,
+          prepareWorld:
+            this.runtimeOptions.prepareWorld ??
+            ((project, signal) => this.prepareRuntimeWorld(project, signal)),
+        },
+      }).then((manager) => {
+        this.rehearsal = manager;
+        return manager;
+      });
     return this.rehearsalOpening;
   }
   private async callRuntime(name: string, input: unknown) {
     const tool = toolsByName.get(name)!;
     const parsed = tool.schema.safeParse(input);
-    if (!parsed.success) throw new Error('Invalid arguments: ' + parsed.error.issues.map(e => e.path.join('.') + ': ' + e.message).join('; '));
+    if (!parsed.success)
+      throw new Error(
+        "Invalid arguments: " +
+          parsed.error.issues
+            .map((e) => e.path.join(".") + ": " + e.message)
+            .join("; ")
+      );
     const args = parsed.data as Record<string, any>;
     const manager = await this.runtimeManager();
-    if (name !== 'dry_run') {
+    if (name !== "dry_run") {
       const run = await manager.inspect(args.runId);
-      if (run.projectId !== args.projectId) throw runtimeError('RUN_NOT_FOUND', 'Run does not belong to this project');
-      if (name === 'dry_run_cancel') await manager.cancel(args.runId);
-      return { result: await inspectDryRun(manager, args.projectId, args.runId, args) };
+      if (run.projectId !== args.projectId)
+        throw runtimeError(
+          "RUN_NOT_FOUND",
+          "Run does not belong to this project"
+        );
+      if (name === "dry_run_cancel") await manager.cancel(args.runId);
+      return {
+        result: await inspectDryRun(manager, args.projectId, args.runId, args),
+      };
     }
-    // The project mutation queue captures only the revision snapshot. Export, startup,
-    // IPC, natural-tick waits and cleanup must never hold the global editor queue.
+    // Only the revision snapshot enters the editor queue; discovery and execution stay outside it.
     const snapshot = await this.shortQueue(async () => {
+      if (this.closed) throw new Error("Service is closed");
       const project = await this.store.get(args.projectId);
-      if (args.expectedUpdatedAt && args.expectedUpdatedAt !== project.updatedAt) throw runtimeError('PROJECT_REVISION_CHANGED', 'Refresh project_context before rehearsal');
+      if (
+        args.expectedUpdatedAt &&
+        args.expectedUpdatedAt !== project.updatedAt
+      )
+        throw runtimeError(
+          "PROJECT_REVISION_CHANGED",
+          "Refresh project_context before rehearsal"
+        );
       return structuredClone(project);
     });
+    await manager.refreshRuntimeProfiles();
     return { result: await dryRun(snapshot, args as DryRunArguments, manager) };
   }
   private async prepareRuntimeWorld(project: Project, signal: AbortSignal) {
     checkAborted(signal);
-    const valid = await this.engine.call('project_validate', project, {});
-    if (valid.result?.valid === false) throw runtimeError('PROJECT_INVALID', 'Runtime world preparation rejected invalid project data');
+    const valid = await this.engine.call("project_validate", project, {});
+    if (valid.result?.valid === false)
+      throw runtimeError(
+        "PROJECT_INVALID",
+        "Runtime world preparation rejected invalid project data"
+      );
     const spawn = this.spawnPoint(project);
     if (isJava(project.version)) {
       await this.normalizeJava(project);
-      const mods = (await this.resources.java.list(project)).mods.filter(mod => mod.active);
+      const mods = (await this.resources.java.list(project)).mods.filter(
+        (mod) => mod.active
+      );
       return exportJavaWorld(project, null, true, spawn, mods);
     }
-    const level = await this.engine.call('export_level', project, { name: project.name, spawn });
+    const level = await this.engine.call("export_level", project, {
+      name: project.name,
+      spawn,
+    });
     checkAborted(signal);
-    return exportWorld(project, Buffer.from(level.result.base64, 'base64'), null, true, await this.addons.exportedFiles(project));
+    return exportWorld(
+      project,
+      Buffer.from(level.result.base64, "base64"),
+      null,
+      true,
+      await this.addons.exportedFiles(project)
+    );
   }
   private async dispatch(name: string, input: unknown) {
     const tool = toolsByName.get(name);
@@ -426,8 +502,7 @@ export class Service extends EventEmitter {
         },
       };
     }
-    
-    
+
     if (name === "command_set") {
       if (isJava(project.version))
         return this.edit(project, "block_set", {
@@ -856,11 +931,18 @@ export class Service extends EventEmitter {
       ),
     };
   }
-  async close(): Promise<void> {
-    if (this.closed) return;
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
     this.closed = true;
     clearInterval(this.activityTimer);
-    try { if (this.rehearsalOpening) await (await this.rehearsalOpening).close(); }
-    finally { await this.queue.catch(() => undefined); await this.engine.close(); }
+    this.closePromise = (async () => {
+      try {
+        if (this.rehearsalOpening) await (await this.rehearsalOpening).close();
+      } finally {
+        await this.queue.catch(() => undefined);
+        await this.engine.close();
+      }
+    })();
+    return this.closePromise;
   }
 }

@@ -129,10 +129,15 @@ export async function inspectDryRun(
         ...payload,
         tick: event.tick,
         runtimeTick: payload.tick,
+        success:
+          typeof payload.succeeded === "boolean"
+            ? payload.succeeded
+            : payload.success,
         event: "command",
         message:
           payload.output ??
           payload.message ??
+          payload.messages ??
           "Actual runtime command result retained",
       };
       commands.push(evidence);

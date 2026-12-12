@@ -37,6 +37,7 @@ type ManagedRun = {
   input?: FixedInput;
   controller?: AbortController;
   recorder?: RehearsalRecorder;
+  runner?: (context: RunnerContext) => Promise<void>;
   tail: Promise<void>;
   pending: number;
   accepting: boolean;
@@ -56,8 +57,15 @@ const allowed: Record<string, string[]> = {
 };
 
 export class RehearsalManager {
-  readonly profiles: readonly import("./types.js").RuntimeProfile[];
-  readonly runtimeDiagnostics: readonly string[];
+  private currentProfiles: readonly import("./types.js").RuntimeProfile[];
+  private currentDiagnostics: readonly string[];
+  private refreshPromise?: Promise<void>;
+  get profiles() {
+    return this.currentProfiles;
+  }
+  get runtimeDiagnostics() {
+    return this.currentDiagnostics;
+  }
   private runs = new Map<string, ManagedRun>();
   private queue: string[] = [];
   private active?: ManagedRun;
@@ -71,10 +79,11 @@ export class RehearsalManager {
     private runRunner: (context: RunnerContext) => Promise<void>,
     private limits: RehearsalLimits,
     profiles: readonly import("./types.js").RuntimeProfile[],
-    diagnostics: readonly string[]
+    diagnostics: readonly string[],
+    private backendOptions?: import("../runtime-server/types.js").RuntimeServerOptions
   ) {
-    this.profiles = Object.freeze([...profiles]);
-    this.runtimeDiagnostics = Object.freeze([...diagnostics]);
+    this.currentProfiles = Object.freeze([...profiles]);
+    this.currentDiagnostics = Object.freeze([...diagnostics]);
   }
 
   static async open(options: OpenOptions): Promise<RehearsalManager> {
@@ -90,10 +99,41 @@ export class RehearsalManager {
           `Unknown manager option: ${key}`
         );
     const limits = normalizeLimits(options.limits);
+    if (
+      Object.hasOwn(options, "runner") &&
+      options.runner !== undefined &&
+      (!options.runner ||
+        typeof options.runner !== "object" ||
+        Array.isArray(options.runner))
+    )
+      throw new RehearsalError(
+        "runner_mismatch",
+        "Runner must be an explicitly identified object"
+      );
     const backend = options.runner
       ? undefined
       : await createRuntimeBackend(options.runtime);
     const runner = options.runner ?? backend!.runner;
+    if (
+      !runner ||
+      !["mock", "runtime-server"].includes(runner.kind) ||
+      typeof runner.run !== "function"
+    )
+      throw new RehearsalError(
+        "runner_mismatch",
+        "Runner kind must be mock or runtime-server and provide a run function"
+      );
+    for (const key of Object.keys(runner))
+      if (!["kind", "run", "profiles"].includes(key))
+        throw new RehearsalError(
+          "runner_mismatch",
+          "Runner cannot override engine provenance or capabilities"
+        );
+    if (runner.profiles !== undefined && !Array.isArray(runner.profiles))
+      throw new RehearsalError(
+        "runner_mismatch",
+        "Runner profiles must be an array"
+      );
     const profiles =
       runner.kind === "mock"
         ? [resolveMockProfile("mock-v1", runner.kind)]
@@ -104,17 +144,6 @@ export class RehearsalManager {
         "runner_mismatch",
         "Duplicate runtime profile ids"
       );
-    if (!runner || typeof runner.run !== "function")
-      throw new RehearsalError(
-        "runner_mismatch",
-        "An explicitly identified runner with a run function is required"
-      );
-    for (const key of Object.keys(runner))
-      if (!["kind", "run", "profiles"].includes(key))
-        throw new RehearsalError(
-          "runner_mismatch",
-          "Runner cannot override engine provenance or capabilities"
-        );
     const runRunner = runner.run.bind(runner);
     const storage = await RehearsalStorage.open(options.dataRoot, limits);
     const manager = new RehearsalManager(
@@ -122,7 +151,8 @@ export class RehearsalManager {
       runRunner,
       limits,
       profiles,
-      backend?.diagnostics ?? []
+      backend?.diagnostics ?? [],
+      options.runner ? undefined : options.runtime ?? {}
     );
     try {
       await manager.recover();
@@ -131,6 +161,23 @@ export class RehearsalManager {
       await storage.releaseLock();
       throw error;
     }
+  }
+
+  async refreshRuntimeProfiles(): Promise<void> {
+    this.assertOpen();
+    if (!this.backendOptions) return;
+    if (!this.refreshPromise)
+      this.refreshPromise = (async () => {
+        const backend = await createRuntimeBackend(this.backendOptions);
+        this.assertOpen();
+        for (const profile of backend.profiles) validateRuntimeProfile(profile);
+        this.runRunner = backend.runner.run.bind(backend.runner);
+        this.currentProfiles = Object.freeze([...backend.profiles]);
+        this.currentDiagnostics = Object.freeze([...backend.diagnostics]);
+      })().finally(() => {
+        this.refreshPromise = undefined;
+      });
+    return this.refreshPromise;
   }
 
   private async recover(): Promise<void> {
@@ -524,6 +571,7 @@ export class RehearsalManager {
       const run: ManagedRun = {
         summary,
         input: fixedInput,
+        runner: this.runRunner,
         tail: Promise.resolve(),
         pending: 0,
         accepting: true,
@@ -678,7 +726,9 @@ export class RehearsalManager {
       const stopped = new Promise<never>((_, reject) => {
         run.stop = reject;
       });
-      work = Promise.resolve().then(() => this.runRunner(context));
+      work = Promise.resolve().then(() =>
+        (run.runner ?? this.runRunner)(context)
+      );
       work.catch(() => undefined);
       timer = setTimeout(() => {
         run.accepting = false;
@@ -1084,14 +1134,20 @@ export class RehearsalManager {
           }
         });
       this.shutdownPersisted = true;
-      let timer: NodeJS.Timeout | undefined;
-      await Promise.race([
-        this.active?.finished ?? Promise.resolve(),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, this.limits.shutdownGraceMs);
-        }),
-      ]);
-      if (timer) clearTimeout(timer);
+      if (this.backendOptions) {
+        // Owned servers must finish teardown before application shutdown can exit.
+        await this.active?.finished;
+      } else {
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          this.active?.finished ?? Promise.resolve(),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, this.limits.shutdownGraceMs);
+          }),
+        ]);
+        if (timer) clearTimeout(timer);
+      }
+      await this.refreshPromise?.catch(() => undefined);
       await this.releaseWhenIdle();
     })();
     return this.closePromise;
