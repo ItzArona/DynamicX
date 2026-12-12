@@ -4,7 +4,7 @@
 
 为 AI 提供 Minecraft Bedrock 与 Java（NeoForge / Forge）建造能力的本地 MCP 工具。Rust 引擎负责几何、地形与 NBT，TypeScript 服务通过 MCP 提供建造工具，完整清单以 `tools/list` 为准，WebUI 用于官方材质预览、动画与逻辑回放、只读检查和人类标注。
 
-单文件版本内嵌 Node.js、Rust WebAssembly 引擎和 WebUI，运行时无需另装 Node.js 或 Rust。资产采用 Brotli 压缩并校验 SHA-256，不加密或混淆代码。**默认构建不包含 Minecraft 官方材质；本机私有构建可通过 `--resource-config` 可选内嵌已授权资源包。**
+单文件版本内嵌 Node.js、Rust WebAssembly 引擎和 WebUI，运行 DynamicX 本体无需另装 Node.js 或 Rust；真实游戏预演另需安装匹配的 Minecraft 专用服务器、加载器/插件，以及 Java 项目所需的 Java。资产采用 Brotli 压缩并校验 SHA-256，不加密或混淆代码。**默认构建不包含 Minecraft 官方材质；本机私有构建可通过 `--resource-config` 可选内嵌已授权资源包。**
 
 ## 启动
 
@@ -34,7 +34,7 @@ Windows 使用 `dynamicx.exe --http`。打开 **http://127.0.0.1:4173** 项目�
     └── downloads/  # 下载缓存
 ```
 
-- **WebUI 自动检测与 Onboarding 引导**：打开 WebUI 时自动检测本地资源与服务端状态；缺少资源时弹出引导窗口，支持在 **BMCLAPI**（镜像）与 **Official**（Mojang 官方）源间一键下载安装，也可按需导入 Bedrock APK。网络下载仅在进程内使用代理环境变量 `DYNAMICX_PROXY_URL`（默认 `http://127.0.0.1:7890`）。后端提供 `/api/onboarding/status`、`/api/onboarding/install`（别名 `/api/onboarding/start`）、`/api/onboarding/jobs/:id`、`/api/onboarding/cancel`、`/api/onboarding/import-apk` 接口，并通过 `/api/events`（SSE）推送实时进度。
+- **WebUI 自动检测与 Onboarding 引导**：打开 WebUI 时自动检测本地资源与服务端状态；缺少资源时弹出引导窗口，支持在 **BMCLAPI**（镜像）与 **Official**（Mojang 官方）源间一键下载安装，也可按需导入 Bedrock APK。下载不强制使用本机 7890 代理：显式 `DYNAMICX_PROXY_URL` 优先，否则按 URL 使用 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 与 `NO_PROXY`（兼容小写），均未配置则直连，不改系统代理。后端提供 `/api/onboarding/status`、`/api/onboarding/install`（别名 `/api/onboarding/start`）、`/api/onboarding/jobs/:id`、`/api/onboarding/cancel`、`/api/onboarding/import-apk` 接口，并通过 `/api/events`（SSE）推送实时进度。Java 安装实际执行安装器、核验启动文件并自动写入 `eula=true`，取消会停止本次任务拥有的下载与安装进程。
 - **Java-to-Bedrock 共享资源回退（`resourceMode: "java-shared"`）**：只需导入一套 Java 原版客户端资源，即可同时启用 Java 与 Bedrock 项目的纹理预览与编辑，无需准备 Bedrock APK；仍支持可选导入 Bedrock 官方 APK（如 `1.26.62.1_v8a.apk`）或已解包 `.brarchive` 资源以使用 Bedrock 原生分层材质。
 - **支持的目标版本**：Bedrock 支持 **1.26.62.1**（新建默认）、**1.26.0.2** 和 **1.20.12.01**（单一最新官方分层资源可按项目版本适配）；Java 支持 **NeoForge 1.21.1（21.1.x）** 与 **Forge 1.20.1（47.x）**（源码环境亦可运行 `node scripts/fetch-java-resources.mjs --reports` 拉取并校验资源，详见[Java 支持](docs/USAGE.md#java-neoforge--forge)）。
 
