@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
 import { createPayloadAccessor, openPayload, packPayload, PAYLOAD_FORMAT, PAYLOAD_MAGIC, PAYLOAD_LIMITS } from '../scripts/protection/payload.mjs';
-import { stripWasmCustomSections } from '../scripts/protection/wasm.mjs';
+import { validateCompiledWasm } from '../scripts/protection/wasm.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const files = () => new Map([
@@ -80,13 +80,24 @@ test('archive limits cap packed bytes, expansion and file count', () => {
   assert.throws(() => openPayload(excessive.payload, excessive));
 });
 
-test('Wasm stripping removes metadata while retaining executable exports', async () => {
+test('Wasm validation and payload packaging preserve exact compiled bytes including metadata', async () => {
   const module = Buffer.from('0061736d010000000105016000017f03020100070501016600000a06010400412a0b', 'hex');
-  const custom = Buffer.concat([Buffer.from([0, 17, 4]), Buffer.from('nameprivate-info')]);
-  const withNames = Buffer.concat([module, custom]);
-  const stripped = stripWasmCustomSections(withNames);
-  assert.deepEqual(stripped, module);
-  assert.equal((await WebAssembly.instantiate(stripped)).instance.exports.f(), 42);
-  assert.equal(WebAssembly.Module.customSections(new WebAssembly.Module(stripped), 'name').length, 0);
-  assert.throws(() => stripWasmCustomSections(withNames.subarray(0, -1)));
+  const metadata = Buffer.from('nameprivate-info');
+  const custom = Buffer.concat([Buffer.from([0, metadata.length + 1, 4]), metadata]);
+  const compiled = Buffer.concat([module, custom]), original = Buffer.from(compiled);
+  const validated = validateCompiledWasm(compiled);
+  assert.equal(validated, compiled);
+  assert.deepEqual(compiled, original);
+  const assets = files();assets.set('engine.wasm', validated);
+  const packed = packPayload(assets), unpacked = openPayload(packed.payload, packed).get('engine.wasm');
+  assert.deepEqual(unpacked, original);
+  assert.equal(hash(unpacked), hash(original));
+  const archive = JSON.parse(brotliDecompressSync(packed.payload.subarray(PAYLOAD_MAGIC.length)));
+  assert.equal(archive.files.find(value => value.name === 'engine.wasm').sha256, hash(original));
+  assert.equal((await WebAssembly.instantiate(unpacked)).instance.exports.f(), 42);
+  const sections = WebAssembly.Module.customSections(new WebAssembly.Module(unpacked), 'name');
+  assert.equal(sections.length, 1);
+  assert.deepEqual(Buffer.from(sections[0]), Buffer.from('private-info'));
+  assert.throws(() => validateCompiledWasm(compiled.subarray(0, -1)), /Invalid compiled Wasm/);
+  assert.throws(() => validateCompiledWasm(Buffer.from('not Wasm')), /Invalid compiled Wasm/);
 });

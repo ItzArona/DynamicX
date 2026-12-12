@@ -44,7 +44,7 @@ node scripts/build-binary.mjs --resource-config ./local-resources.json
 
 单文件构建将 `app.cjs`、`engine.wasm`、`web/` 和 `legal/` 资产封入 **Brotli 压缩的公开归档**，启动时在内存中解包。载荷整体及每个资产使用 **SHA-256** 检查字节一致性；解包同时验证资产名称、重复条目、大小、文件数量和展开上限，不将运行时代码提取到磁盘。`Symbol.for('dynamicx.payload')` 的 `get(name)` 始终返回独立 `Buffer` 副本，包括应用 bundle、引擎、WebUI 和法律文件。
 
-构建只进行常规 JavaScript bundle 压缩，不加密代码、不生成临时签名或随机密钥、不做 JavaScript 混淆。Wasm 自定义节剥离用于减小名称和调试元数据体积，不隐藏其指令或接口；产物不包含 source maps。相同输入的资产归档可重复生成，但完整可执行文件是否逐字节相同仍取决于 Node、平台注入器和签名工具。
+构建只进行常规 JavaScript bundle 压缩，不加密代码、不生成临时签名或随机密钥、不做 JavaScript 混淆。Wasm 按编译输出逐字节封装，保留自定义节和元数据；打包前执行 `WebAssembly.validate`，并随其他资产校验 SHA-256，不额外剥离或改写模块。产物不包含 source maps。相同输入的资产归档可重复生成，但完整可执行文件是否逐字节相同仍取决于 Node、平台注入器和签名工具。
 
 分发产物不额外禁止 inspector、`NODE_OPTIONS` 或 Unix 调试信号，遵循 Node SEA 的正常诊断行为。能控制本机进程或可执行文件的人也能读取和修改代码；SHA-256 不是发行人身份签名或防篡改信任根。macOS 为满足平台加载要求保留 ad-hoc 代码签名，它不代表 Apple 公证。归档和可执行文件的 SHA-256 只用于核对字节一致性，不能单独证明发布来源。
 
@@ -61,13 +61,13 @@ node scripts/build-binary.mjs --resource-config ./local-resources.json
     "encryption": false,
     "signature": false,
     "javascript": "minified",
-    "wasm": "custom-sections-stripped",
+    "wasm": "exact-compiled",
     "sourceMaps": false
   }
 }
 ```
 
-`dynamicx --licenses` 输出内嵌的 DynamicX `LICENSE` 与 `THIRD-PARTY-NOTICES.txt` 正文，不依赖旁边的文档文件。归档仍附带这两份文本，便于维护者在不启动程序时检查。版权保留声明仅适用于 DynamicX 自有部分，第三方许可各自有效；压缩封装和元数据剥离不能替代第三方许可要求。修改依赖或打包方式时，需要同步核对内嵌许可与归档副本。
+`dynamicx --licenses` 输出内嵌的 DynamicX `LICENSE` 与 `THIRD-PARTY-NOTICES.txt` 正文，不依赖旁边的文档文件。归档仍附带这两份文本，便于维护者在不启动程序时检查。版权保留声明仅适用于 DynamicX 自有部分，第三方许可各自有效；压缩封装不能替代第三方许可要求。修改依赖或打包方式时，需要同步核对内嵌许可与归档副本。
 
 ## 平台矩阵
 
