@@ -1,6 +1,8 @@
 import { createConnection, type Socket } from "node:net";
 import { checkAborted, runtimeError } from "./types.js";
 
+export const MAX_JAVA_RCON_COMMAND_BYTES = 1446;
+
 export class JavaRcon {
   private socket: Socket;
   private buffer = Buffer.alloc(0);
@@ -9,6 +11,7 @@ export class JavaRcon {
     id: number;
     type: number;
     markerId?: number;
+    markerSent: boolean;
     chunks: Buffer[];
     bytes: number;
     accept: (text: string) => void;
@@ -84,9 +87,9 @@ export class JavaRcon {
         this.close();
         return;
       }
-      // Vanilla's empty-command reply is an ordered sentinel after all fragments of the actual command.
+      // The empty-command reply follows every fragment, not just the first one.
       if (id === pending.markerId) {
-        if (type !== 0) {
+        if (!pending.markerSent || type !== 0) {
           this.fail(runtimeError("RCON_PROTOCOL", "Invalid RCON sentinel"));
           this.close();
           return;
@@ -119,6 +122,20 @@ export class JavaRcon {
         return;
       }
       pending.chunks.push(body);
+      if (!pending.markerSent && pending.markerId !== undefined) {
+        // Vanilla reads one request per read(1460), rejecting coalesced frames.
+        // A correlated response proves the command was consumed before this write.
+        pending.markerSent = true;
+        this.socket.write(
+          this.frame(pending.markerId, 2, Buffer.alloc(0)),
+          (error) => {
+            if (error) {
+              this.fail(error);
+              this.close();
+            }
+          }
+        );
+      }
     }
   }
   private frame(id: number, type: number, bytes: Buffer): Buffer {
@@ -143,17 +160,17 @@ export class JavaRcon {
     const bytes = Buffer.from(body),
       id = ++this.id,
       markerId = type === 2 ? ++this.id : undefined;
-    if (bytes.length > 32767 || /[\r\n\0]/.test(body))
+    // Official Java RCON has a 1460-byte single-read budget, including 14 framing bytes.
+    if (bytes.length > MAX_JAVA_RCON_COMMAND_BYTES || /[\r\n\0]/.test(body))
       return Promise.reject(
         runtimeError("RCON_FRAME_LIMIT", "Java command exceeds its bound")
       );
     const frame = this.frame(id, type, bytes);
-    const request =
-      markerId === undefined
-        ? frame
-        : Buffer.concat([frame, this.frame(markerId, 2, Buffer.alloc(0))]);
     return new Promise((resolve, reject) => {
+      let settled = false;
       const done = (error?: Error, text = "") => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         signal.removeEventListener("abort", abort);
         this.pending = undefined;
@@ -161,26 +178,29 @@ export class JavaRcon {
         else resolve(text);
       };
       const abort = () => {
-        done(runtimeError("RUN_CANCELLED", "Java command cancelled"));
+        this.fail(runtimeError("RUN_CANCELLED", "Java command cancelled"));
         this.close();
       };
       const timer = setTimeout(() => {
-        done(runtimeError("RCON_TIMEOUT", "Java RCON operation timed out"));
+        this.fail(
+          runtimeError("RCON_TIMEOUT", "Java RCON operation timed out")
+        );
         this.close();
       }, 7000);
       this.pending = {
         id,
         type,
         markerId,
+        markerSent: false,
         chunks: [],
         bytes: 0,
         accept: (text) => done(undefined, text),
         reject: (error) => done(error),
       };
       signal.addEventListener("abort", abort, { once: true });
-      this.socket.write(request, (error) => {
+      this.socket.write(frame, (error) => {
         if (error) {
-          done(error);
+          this.fail(error);
           this.close();
         }
       });

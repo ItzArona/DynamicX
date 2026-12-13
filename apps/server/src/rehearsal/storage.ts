@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { ProtocolEvent, RehearsalLimits, RunSummary } from "./types.js";
 import { RehearsalError, RUN_ID_PATTERN, validateRunId } from "./validation.js";
 
@@ -17,6 +18,7 @@ export class RehearsalStorage {
   readonly runsRoot: string;
   private readonly token = randomUUID();
   private locked = false;
+  private readonly fileQueues = new Map<string, Promise<void>>();
 
   private constructor(readonly root: string, private limits: RehearsalLimits) {
     this.runsRoot = join(root, "rehearsals");
@@ -64,26 +66,48 @@ export class RehearsalStorage {
     await this.checkDirectory(this.runDir(runId));
   }
 
-  private async readBounded(path: string, limit: number): Promise<string> {
-    const info = await lstat(path);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > limit)
-      throw new RehearsalError(
-        "storage",
-        "Rehearsal file is not a bounded regular file"
-      );
-    const file = await open(path, "r");
+  private async fileOperation<T>(
+    path: string,
+    action: () => Promise<T>
+  ): Promise<T> {
+    const result = (this.fileQueues.get(path) ?? Promise.resolve()).then(
+      action
+    );
+    const tail = result.then(
+      () => undefined,
+      () => undefined
+    );
+    this.fileQueues.set(path, tail);
     try {
-      const buffer = Buffer.alloc(Math.min(info.size, limit) + 1);
-      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-      if (bytesRead > limit)
+      return await result;
+    } finally {
+      if (this.fileQueues.get(path) === tail) this.fileQueues.delete(path);
+    }
+  }
+
+  private async readBounded(path: string, limit: number): Promise<string> {
+    // Keep stat/open/read/close on one snapshot, and release Windows readers before replacement.
+    return this.fileOperation(path, async () => {
+      const info = await lstat(path);
+      if (!info.isFile() || info.isSymbolicLink() || info.size > limit)
         throw new RehearsalError(
           "storage",
-          "Rehearsal file exceeds its size limit"
+          "Rehearsal file is not a bounded regular file"
         );
-      return buffer.subarray(0, bytesRead).toString("utf8");
-    } finally {
-      await file.close();
-    }
+      const file = await open(path, "r");
+      try {
+        const buffer = Buffer.alloc(Math.min(info.size, limit) + 1);
+        const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+        if (bytesRead > limit)
+          throw new RehearsalError(
+            "storage",
+            "Rehearsal file exceeds its size limit"
+          );
+        return buffer.subarray(0, bytesRead).toString("utf8");
+      } finally {
+        await file.close();
+      }
+    });
   }
 
   private async acquireLock(): Promise<void> {
@@ -215,14 +239,32 @@ export class RehearsalStorage {
   }
 
   private async atomicWrite(path: string, content: string): Promise<void> {
-    const temporary = `${path}.tmp-${randomUUID()}`;
-    try {
-      await writeFile(temporary, content, { flag: "wx", mode: 0o600 });
-      await rename(temporary, path);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    return this.fileOperation(path, async () => {
+      const temporary = `${path}.tmp-${randomUUID()}`;
+      try {
+        await writeFile(temporary, content, { flag: "wx", mode: 0o600 });
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await rename(temporary, path);
+            break;
+          } catch (error) {
+            // External Windows readers/scanners can briefly deny replacement. Never unlink old data.
+            if (
+              process.platform !== "win32" ||
+              attempt >= 5 ||
+              !["EPERM", "EACCES", "EBUSY"].includes(
+                (error as NodeJS.ErrnoException).code ?? ""
+              )
+            )
+              throw error;
+            await delay(10 * 2 ** attempt);
+          }
+        }
+      } catch (error) {
+        await rm(temporary, { force: true }).catch(() => undefined);
+        throw error;
+      }
+    });
   }
 
   async writeTask(summary: RunSummary): Promise<void> {
