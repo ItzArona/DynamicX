@@ -15,7 +15,7 @@ async function fixture(t: TestContext) {
   const source = join(base, "installation"), copies = join(base, "copies");
   await mkdir(source); await mkdir(copies);
   const files: Record<string, string> = {
-    "java.exe": "inert launcher fixture",
+    "bin/java.exe": "inert launcher fixture",
     "user_jvm_args.txt": "-Xmx1G\n",
     "libraries/fixture_args.txt": "-cp libraries/server.jar;libraries/loader.jar fixture.Main\n",
     "libraries/server.jar": "inert server jar bytes",
@@ -37,7 +37,7 @@ async function fixture(t: TestContext) {
   await writeFile(join(source, "dynamicx-runtime.json"), JSON.stringify({
     kind: "java", gameVersion: "1.21.1", installed: true, loader: "neoforge",
     loaderVersion: "fixture", launchReady: true,
-    launch: { command: "java.exe", args: ["@user_jvm_args.txt", "@libraries/fixture_args.txt", "nogui"], cwd: "." },
+    launch: { command: "bin/java.exe", args: ["@user_jvm_args.txt", "@libraries/fixture_args.txt", "nogui"], cwd: "." },
   }));
   t.after(() => rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   async function discover() {
@@ -174,3 +174,91 @@ test("metadata only: arbitrary custom level directory without a real save stays 
   );
   assert.notEqual((await f.discover()).profile.id, before.profile.id);
 });
+
+test("metadata only: the inert Java launcher is installation-relative and never depends on PATH", async (t) => {
+  const f = await fixture(t),
+    previous = process.env.PATH;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PATH;
+    else process.env.PATH = previous;
+  });
+  process.env.PATH = "";
+  const runtime = await f.discover();
+  assert.equal(runtime.commandRelative, true);
+  assert.equal(
+    resolve(f.source, runtime.command),
+    join(f.source, "bin", "java.exe")
+  );
+  assert(runtime.artifacts.some((file) => file.path === "bin/java.exe"));
+  const instance = await f.prepare(runtime);
+  try {
+    assert.equal(
+      await readFile(join(instance.root, runtime.command), "utf8"),
+      "inert launcher fixture"
+    );
+  } finally {
+    await instance.stop();
+  }
+  assert.deepEqual(await readdir(f.copies), []);
+});
+
+for (const selection of ["PATH", "absolute"] as const) {
+  test(`metadata only: ${selection} Java links resolve to a pinned regular launcher without relaxing integrity`, async (t) => {
+    const f = await fixture(t),
+      bin = join(f.base, "path-bin"),
+      jdk = join(f.base, "jdk");
+    await mkdir(bin);
+    await mkdir(jdk);
+    const launcher = join(jdk, "launcher"),
+      replacement = join(jdk, "replacement");
+    const alternative = join(f.base, "java-alternative");
+    const alias = join(bin, process.platform === "win32" ? "java.exe" : "java");
+    await writeFile(launcher, "inert external launcher");
+    await writeFile(replacement, "different external launcher");
+    try {
+      await symlink(launcher, alternative, "file");
+      await symlink(alternative, alias, "file");
+    } catch (error) {
+      if (
+        process.platform !== "win32" ||
+        (error as NodeJS.ErrnoException).code !== "EPERM"
+      )
+        throw error;
+      t.skip(
+        "Windows file symlinks require Developer Mode or symlink privileges"
+      );
+      return;
+    }
+    const manifest = join(f.source, "dynamicx-runtime.json");
+    const meta = JSON.parse(await readFile(manifest, "utf8"));
+    meta.launch.command = selection === "PATH" ? "java" : alias;
+    await writeFile(manifest, JSON.stringify(meta));
+    const previous = process.env.PATH;
+    t.after(() => {
+      if (previous === undefined) delete process.env.PATH;
+      else process.env.PATH = previous;
+    });
+    process.env.PATH = bin;
+    const runtime = await f.discover();
+    assert.equal(runtime.commandRelative, false);
+    assert.equal(runtime.command, await realpath(launcher));
+    const before = await snapshotDirectory(f.source);
+    // Switching the system alias must not redirect a captured run to another JVM.
+    await rm(alternative);
+    await symlink(replacement, alternative, "file");
+    const instance = await f.prepare(runtime);
+    try {
+      assert.equal(runtime.command, await realpath(launcher));
+    } finally {
+      await instance.stop();
+    }
+    assert.equal((await f.discover()).command, await realpath(replacement));
+    assert.deepEqual(await snapshotDirectory(f.source), before);
+    await writeFile(launcher, "changed after discovery");
+    await assert.rejects(f.prepare(runtime), { code: "RUNTIME_CHANGED" });
+    await rm(launcher);
+    await symlink(replacement, launcher, "file");
+    await assert.rejects(f.prepare(runtime), { code: "UNSAFE_RUNTIME_PATH" });
+    assert.deepEqual(await readdir(f.copies), []);
+  });
+}

@@ -185,7 +185,7 @@ async function resolveJavaCommand(
   command: string,
   source: string
 ): Promise<string> {
-  if (isAbsolute(command)) return command;
+  if (isAbsolute(command)) return await realpath(command);
   if (command !== "java" && command !== "java.exe")
     return childPath(source, command);
   const names = process.platform === "win32" ? ["java.exe"] : ["java"];
@@ -195,8 +195,11 @@ async function resolveJavaCommand(
     for (const name of names) {
       const path = resolve(directory.replace(/^"|"$/g, ""), name);
       try {
-        await regularFile(path);
-        return await realpath(path);
+        // System launchers commonly use alternatives links. Pin the resolved
+        // regular file; copied installation paths still reject all links.
+        const executable = await realpath(path);
+        await regularFile(executable);
+        return executable;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
