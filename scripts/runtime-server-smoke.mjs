@@ -1,6 +1,7 @@
 // Opt-in real BDS acceptance: DYNAMICX_RUNTIME_SMOKE=1, DYNAMICX_RUNTIME_SMOKE_SOURCE,
 // DYNAMICX_RUNTIME_SMOKE_DLL, DYNAMICX_ENGINE. Run: node scripts/runtime-server-smoke.mjs.
-// The source installation is read-only; the DLL is replaced only in a disposable source fixture.
+// Deploy the DLL with its adjacent manifest.json (or DYNAMICX_RUNTIME_SMOKE_MANIFEST)
+// only into a disposable source fixture; the original installation remains read-only.
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -19,16 +20,29 @@ const required = name => {
 };
 const source = await required("DYNAMICX_RUNTIME_SMOKE_SOURCE");
 const dll = await required("DYNAMICX_RUNTIME_SMOKE_DLL");
+const manifest = await realpath(process.env.DYNAMICX_RUNTIME_SMOKE_MANIFEST ?? join(dirname(dll), "manifest.json"));
 const engine = await required("DYNAMICX_ENGINE");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = resolve(process.env.DYNAMICX_RUNTIME_SMOKE_OUTPUT ?? join(root, "target/delivery/bedrock"));
 const version = process.env.DYNAMICX_RUNTIME_SMOKE_VERSION ?? "1.26.60.6";
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
-const sourceFiles = ["dynamicx-bedrock-runtime.json", "server.properties", "mods/LeviLamina/config/Config.json"];
+const sourceFiles = ["dynamicx-bedrock-runtime.json", "server.properties", "mods/LeviLamina/config/Config.json",
+  "mods/DynamicXBedrockRehearsal/manifest.json", "mods/DynamicXBedrockRehearsal/DynamicXBedrockRehearsal.dll"];
 const originals = new Map(await Promise.all(sourceFiles.map(async name => [name, await readFile(join(source, name))])));
 const nativeSha256 = hash(await readFile(dll));
+const manifestBytes = await readFile(manifest);
+const manifestSha256 = hash(manifestBytes);
+const observer = JSON.parse(manifestBytes.toString("utf8"));
+assert.equal(observer.name, "DynamicXBedrockRehearsal", "observer manifest identity");
+assert.equal(observer.entry, basename(dll), "DLL and manifest must be a matching artifact pair");
+assert.equal(observer.version, "0.2.0", "owned-execution observer protocol; old M0 lacks session binding");
+const installed = JSON.parse(originals.get("dynamicx-bedrock-runtime.json").toString("utf8"));
+assert.equal(installed.bdsVersion, version, "exact source game version");
+assert.equal(observer.extraInfo?.dynamicxLoaderVersion, installed.loader?.version, "matching observer and installed loader versions");
 if (process.env.DYNAMICX_RUNTIME_SMOKE_DLL_SHA256)
   assert.equal(nativeSha256, process.env.DYNAMICX_RUNTIME_SMOKE_DLL_SHA256.toLowerCase(), "exact native observer digest");
+if (process.env.DYNAMICX_RUNTIME_SMOKE_MANIFEST_SHA256)
+  assert.equal(manifestSha256, process.env.DYNAMICX_RUNTIME_SMOKE_MANIFEST_SHA256.toLowerCase(), "exact native observer manifest digest");
 const scratch = await mkdtemp(join(tmpdir(), "dynamicx-backend-smoke-"));
 const copiedSource = join(scratch, "source");
 const data = join(scratch, "data");
@@ -41,6 +55,7 @@ try {
   const omit = new Set(["worlds", "world", "logs", "crashdumps", "backups", ".cache", ".git"]);
   await cp(source, copiedSource, { recursive: true, filter: path => path === source || !omit.has(basename(path).toLowerCase()) });
   await cp(dll, join(copiedSource, "mods/DynamicXBedrockRehearsal/DynamicXBedrockRehearsal.dll"));
+  await cp(manifest, join(copiedSource, "mods/DynamicXBedrockRehearsal/manifest.json"));
   process.env.DYNAMICX_ENGINE = engine;
   process.env.DYNAMICX_RES_ROOT = join(scratch, "res");
   const { Service } = await tsImport("../apps/server/src/service.ts", import.meta.url);
@@ -114,7 +129,9 @@ try {
     assert.equal(retained.observedTicks, final.observedTicks);
   } finally { await restarted.close(); }
   summary = { acceptance: "real-service-world-import-command-natural-ticks-cleanup-retained-evidence", runId: run.runId,
-    version, nativeSha256, observedTicks: final.observedTicks, commands: final.commands.length, commandsSucceeded: final.summary.commandsSucceeded,
+    scope: "public Service entry; not SEA MCP", version, loaderVersion: installed.loader.version,
+    observerVersion: observer.version, nativeSha256, manifestSha256,
+    observedTicks: final.observedTicks, commands: final.commands.length, commandsSucceeded: final.summary.commandsSucceeded,
     terminalSamples: terminal.length, initialSampleCorrectlyLabeled: true, worldNbtNaturalExecution: true,
     projectUnchanged: true, restartEvidenceRetained: true, promptReturnMs, cleanup,
     networkSandbox: false, hostSecuritySandbox: false, evidence: output,
