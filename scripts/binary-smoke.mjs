@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { unzipSync } from 'fflate';
 import { createSyntheticTestRoot } from '../tests/support/synthetic-resources.mjs';
 import { PAYLOAD_MAGIC } from './protection/payload.mjs';
+import { renamePortableDirectory, waitForProcessExit } from './binary-smoke-support.mjs';
 
 // Keep the child outside the checkout with only its executable and test resources.
 // Copying a worker, node_modules or WebUI alongside it would hide packaging regressions.
@@ -39,7 +40,13 @@ async function start(directory,port){
   await client.connect(transport);
   return {client,base:`http://127.0.0.1:${port}`};
 }
-async function stop(){if(connection){const previous=connection;connection=undefined;await previous.client.close();await previous.transport.close();}}
+async function stop(){
+  if(!connection)return;
+  const previous=connection,pid=previous.transport.pid;
+  connection=undefined;
+  try{await previous.client.close();}
+  finally{await previous.transport.close();await waitForProcessExit(pid);}
+}
 async function tool(client,name,args){
   const response=await client.callTool({name,arguments:args});
   assert(!response.isError,`${name}: ${JSON.stringify(response)}`);
@@ -144,7 +151,7 @@ try{
   assert(!registry.includes(before));assert.equal(JSON.parse(registry).length,1);
   await stop();
 
-  await rename(before,after);
+  await renamePortableDirectory(before,after);
   ({client,base}=await start(after,port));
   const moved=await(await get(base,'/api/status')).json();assert.equal(moved.data,join(after,'.dynamicx'));
   assert.equal((await tool(client,'project_stats',{projectId})).blockCount,57);
