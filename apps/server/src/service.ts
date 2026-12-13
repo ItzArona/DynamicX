@@ -979,11 +979,14 @@ export class Service extends EventEmitter {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
     clearInterval(this.activityTimer);
+    // Cancel downloads/installers before waiting on unrelated runtime shutdown.
+    const onboardingClosing = this.onboarding.close();
     this.closePromise = (async () => {
       try {
         if (this.rehearsalOpening) await (await this.rehearsalOpening).close();
       } finally {
         await Promise.allSettled([
+          onboardingClosing,
           ...this.inFlight,
           this.sharedWrites,
           ...this.projectQueues.values(),
