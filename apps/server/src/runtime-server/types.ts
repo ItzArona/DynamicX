@@ -25,8 +25,13 @@ export interface InstalledRuntime {
   command: string;
   args: string[];
   commandRelative: boolean;
+  commandSha256?: string;
   profile: RuntimeProfile;
   artifacts: { path: string; sha256: string }[];
+  content?: {
+    directories: string[];
+    excludedRootEntries: readonly string[];
+  };
 }
 export interface RuntimeBackend {
   profiles: readonly RuntimeProfile[];
