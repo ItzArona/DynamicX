@@ -9,6 +9,7 @@ import type {
 import { cloneJson } from "../rehearsal/validation.js";
 import { discoverRuntimes } from "./config.js";
 import { RuntimeInstance } from "./instance.js";
+import { MAX_JAVA_RCON_COMMAND_BYTES } from "./rcon.js";
 import { writeRuntimeEvidence } from "./evidence.js";
 import {
   redactRuntimeText,
@@ -169,14 +170,15 @@ export function planRuntimeScenario(context: RunnerContext, project: Project) {
     return { dimension: 0, x, y, z };
   });
   const java = context.profile.kind === "java";
+  const commandByteLimit = java ? MAX_JAVA_RCON_COMMAND_BYTES : 4096;
   for (const item of commands)
     if (
       !item.command.trim() ||
-      Buffer.byteLength(item.command, "utf8") > (java ? 32767 : 4096)
+      Buffer.byteLength(item.command, "utf8") > commandByteLimit
     )
       throw runtimeError(
         "SCENARIO_LIMIT",
-        `Commands exceed the runtime UTF-8 byte limit (${java ? 32767 : 4096})`
+        `Commands exceed the runtime UTF-8 byte limit (${commandByteLimit})`
       );
   if (
     !java &&

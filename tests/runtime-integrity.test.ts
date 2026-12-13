@@ -141,3 +141,36 @@ for (const name of ["mods/linked", "logs"] as const) {
     assert.deepEqual(await readdir(f.copies), []);
   });
 }
+
+for (const level of ["mods", "config", "libraries"] as const) {
+  test(`metadata only: custom level-name cannot hide ${level} executable inputs`, async (t) => {
+    const f = await fixture(t);
+    await writeFile(
+      join(f.source, "server.properties"),
+      `level-name=${level}\n`
+    );
+    const found = await discoverRuntimes({ sources: [f.source] });
+    assert.equal(found.runtimes.length, 0);
+    assert.match(found.diagnostics.join("\n"), /UNSAFE_RUNTIME_PATH/);
+  });
+}
+
+test("metadata only: arbitrary custom level directory without a real save stays in artifact identity", async (t) => {
+  const f = await fixture(t);
+  await writeFile(
+    join(f.source, "server.properties"),
+    "level-name=extensions\n"
+  );
+  await mkdir(join(f.source, "extensions"));
+  await writeFile(
+    join(f.source, "extensions", "entry.jar"),
+    "inert extra executable"
+  );
+  const before = await f.discover();
+  assert(before.artifacts.some((file) => file.path === "extensions/entry.jar"));
+  await writeFile(
+    join(f.source, "extensions", "entry.jar"),
+    "mutated extra executable"
+  );
+  assert.notEqual((await f.discover()).profile.id, before.profile.id);
+});

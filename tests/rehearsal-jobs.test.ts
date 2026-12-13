@@ -247,7 +247,9 @@ test('rehearsal bounded queue rejects excess without affecting existing tasks or
     release.resolve();
     await terminalRun(f.manager, first.runId);
     const last = await f.manager.start(f.request); await terminalRun(f.manager, last.runId);
-    await assert.rejects(f.manager.start(f.request), rehearsalCode('run_limit'));
+    const next = await f.manager.start(f.request);
+    assert.equal((await terminalRun(f.manager, next.runId)).executionStatus, 'completed');
+    assert.equal((await f.manager.list()).runs.length, 4, 'Terminal history remains queryable without exhausting admission.');
     await f.assertOriginalUnchanged();
   } finally { release.resolve(); }
 });

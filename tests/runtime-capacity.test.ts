@@ -57,5 +57,5 @@ test("native command UTF-8 and complete request limits are checked before world 
   assert.throws(() => planRuntimeScenario(context("bedrock-ll", [{ command: "say " + "\u4e00".repeat(1400) }]), project), /4096/);
   assert.throws(() => planRuntimeScenario(context("bedrock-ll", Array.from({ length: 256 }, () => ({ command: "say " + "x".repeat(300) }))), project), /64 KiB/);
   assert.equal(planRuntimeScenario(context("bedrock-ll", Array.from({ length: 256 }, (_, x) => ({ command: `setblock ${x} 4 0 stone` }))), project).commands.length, 256);
-  assert.equal(planRuntimeScenario(context("java", [{ command: "say " + "x".repeat(5000) }]), project).commands.length, 1);
+  assert.throws(() => planRuntimeScenario(context("java", [{ command: "say " + "x".repeat(5000) }]), project), /1446/);
 });
