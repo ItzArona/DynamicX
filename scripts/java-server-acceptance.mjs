@@ -212,18 +212,20 @@ export async function seedJavaAcceptanceProject(api, client, output) {
   const projectId = created.projectId;
   assert.equal(created.version, '1.21.1', 'never substitute another edition or version');
   await api.call('block_batch', { projectId, blocks: [0, 1, 2].map(x => ({ pos: [x, 4, 0], name: 'minecraft:stone', states: {} })) });
-  await api.call('command_set', { projectId, pos: [3, 4, 0], mode: 'repeat', facing: 1,
-    alwaysActive: true, tickDelay: 0, command: 'setblock 2 4 0 minecraft:gold_block' });
+  // Exported worlds do not claim to restore pending scheduled block ticks. A physical
+  // redstone input below triggers this imported impulse NBT on a real natural tick.
+  await api.call('command_set', { projectId, pos: [3, 4, 0], mode: 'impulse', facing: 1,
+    alwaysActive: false, tickDelay: 0, command: 'setblock 2 4 0 minecraft:gold_block' });
   const nbt = (await api.call('nbt_get', { projectId, pos: [3, 4, 0] })).nbt;
   assert.equal(nbt.id.value, 'minecraft:command_block');
-  assert.equal(nbt.auto.value, 1);
+  assert.equal(nbt.auto.value, 0);
   const structure = await api.call('export_structure', { projectId, includeAir: false });
   // An actual public import roundtrip exercises typed command-block NBT before world export.
   const imported = await api.call('project_create', { name: 'Real Java imported structure', version: '1.21.1' });
   await api.call('import_structure', { projectId: imported.projectId, base64: (await readFile(structure.path)).toString('base64'), origin: [0, 4, 0] });
   const restored = (await api.call('nbt_get', { projectId: imported.projectId, pos: [3, 4, 0] })).nbt;
   assert.equal(restored.Command.value, nbt.Command.value);
-  assert.equal(restored.auto.value, 1);
+  assert.equal(restored.auto.value, 0);
   assert.equal((await api.call('project_validate', { projectId: imported.projectId })).valid, true);
   const world = await api.call('export_world', { projectId: imported.projectId, spawn: [0, 6, 0] });
   const { unzipSync } = await import('fflate');
@@ -309,6 +311,7 @@ async function exercise(mode, settings, output, scratch) {
     const start = Date.now();
     const job = await api.call('dry_run', { projectId, expectedUpdatedAt: snapshot.updatedAt, wait: false, ticks: 40, observe: [[3, 4, 0]], commands: [
       { tick: 1, command: 'setblock 1 4 0 minecraft:diamond_block' },
+      { tick: 2, command: 'setblock 4 4 0 minecraft:redstone_block' },
       { tick: 10, command: 'execute if block 1 4 0 minecraft:diamond_block run time query gametime' },
       { tick: 20, command: 'execute if block 2 4 0 minecraft:gold_block run time query gametime' },
       { tick: 25, command: 'data get block 3 4 0 Command' },
