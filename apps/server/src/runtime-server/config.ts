@@ -366,16 +366,44 @@ async function installed(source: string): Promise<InstalledRuntime> {
     try {
       const properties = join(source, "server.properties");
       await regularFile(properties);
+      if ((await lstat(properties)).size > 65536)
+        throw runtimeError(
+          "RUNTIME_MANIFEST_INVALID",
+          "server.properties exceeds 64 KiB"
+        );
       const level = /^\s*level-name\s*[=:]\s*(.*?)\s*$/m.exec(
         await readFile(properties, "utf8")
       )?.[1];
-      if (level && !/[\\/\0:]/.test(level) && level !== "." && level !== "..")
-        excludedRootEntries.push(level.toLowerCase());
-      else if (level)
-        throw runtimeError(
-          "UNSAFE_RUNTIME_PATH",
-          "Custom level-name must be a root world directory"
-        );
+      if (level) {
+        if (
+          /[\\/\0:]/.test(level) ||
+          level === "." ||
+          level === ".." ||
+          [
+            "mods",
+            "libraries",
+            "config",
+            "defaultconfigs",
+            "scripts",
+            "datapacks",
+            "plugins",
+            "bin",
+            "runtime",
+          ].includes(level.toLowerCase())
+        )
+          throw runtimeError(
+            "UNSAFE_RUNTIME_PATH",
+            "Custom level-name must not hide executable installation content"
+          );
+        // Only a recognizable existing save may expand the world exclusion; an
+        // arbitrary directory name must never turn installed code into a cache.
+        try {
+          await regularFile(join(source, level, "level.dat"));
+          excludedRootEntries.push(level.toLowerCase());
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }

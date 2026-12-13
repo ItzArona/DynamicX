@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { lstat, opendir, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { RehearsalRecorder, validateProtocolEvent } from "./recording.js";
 import { MOCK_PROFILE, resolveMockProfile } from "./profiles.js";
 import { RehearsalStorage } from "./storage.js";
@@ -8,6 +10,7 @@ import {
   deepFreeze,
   jsonBytes,
   normalizeLimits,
+  RUN_ID_PATTERN,
   sha256,
   truncateUtf8,
   validateRunId,
@@ -40,6 +43,9 @@ type ManagedRun = {
   runner?: (context: RunnerContext) => Promise<void>;
   tail: Promise<void>;
   pending: number;
+  leases: number;
+  writes: number;
+  dirty?: boolean;
   accepting: boolean;
   stop?: (error: Error) => void;
   shutdownReason?: "cancelled" | "interrupted";
@@ -66,7 +72,11 @@ export class RehearsalManager {
   get runtimeDiagnostics() {
     return this.currentDiagnostics;
   }
+  // Full task/evidence bytes stay on disk. Only a compact stable pagination index
+  // grows with history; idle terminal objects are an LRU bounded by maxRuns.
   private runs = new Map<string, ManagedRun>();
+  private history = new Map<string, string>();
+  private historyLoads = new Map<string, Promise<ManagedRun>>();
   private queue: string[] = [];
   private active?: ManagedRun;
   private startTail: Promise<void> = Promise.resolve();
@@ -181,13 +191,49 @@ export class RehearsalManager {
   }
 
   private async recover(): Promise<void> {
-    for (const runId of await this.storage.listRunIds()) {
+    const root = this.storage.runsRoot;
+    const info = await lstat(root);
+    if (
+      !info.isDirectory() ||
+      info.isSymbolicLink() ||
+      (await realpath(root)) !== root
+    )
+      throw new RehearsalError(
+        "unsafe_path",
+        "Rehearsal history root is not a real directory"
+      );
+    // Stream entries and validate one bounded summary at a time. The storage
+    // legacy listRunIds helper still has the old lifetime-count limit.
+    for await (const entry of await opendir(root)) {
+      if (!RUN_ID_PATTERN.test(entry.name)) {
+        if (entry.name.startsWith(".dynamicx-rehearsal-staging-"))
+          process.emitWarning(
+            `Ignoring unpublished rehearsal staging entry ${entry.name}`,
+            { code: "DYNAMICX_REHEARSAL_UNPUBLISHED_RUN" }
+          );
+        continue;
+      }
+      const runId = entry.name;
+      if (!entry.isDirectory() || entry.isSymbolicLink())
+        throw new RehearsalError(
+          "unsafe_path",
+          "Run path is not a real directory"
+        );
       let summary: RunSummary;
       try {
+        const task = await lstat(join(root, runId, "task.json"));
+        if (!task.isFile() || task.isSymbolicLink())
+          throw new RehearsalError(
+            "unsafe_path",
+            "Run task is not a regular file"
+          );
         summary = await this.storage.readTask(runId);
       } catch (error) {
-        if (error instanceof RehearsalError && error.code === "not_found") {
-          // Preserve unpublished legacy directories without letting them block valid runs.
+        if (
+          (error instanceof RehearsalError && error.code === "not_found") ||
+          (error as NodeJS.ErrnoException).code === "ENOENT"
+        ) {
+          // Preserve unpublished legacy directories, including partial input bytes.
           process.emitWarning(
             `Ignoring rehearsal directory without a published task: ${runId}`,
             { code: "DYNAMICX_REHEARSAL_UNPUBLISHED_RUN" }
@@ -203,14 +249,53 @@ export class RehearsalManager {
         this.incomplete(summary, "process-restarted");
         await this.storage.writeTask(summary);
       }
-      this.runs.set(runId, {
-        summary,
-        tail: Promise.resolve(),
-        pending: 0,
-        accepting: false,
-        logs: [],
-      });
+      this.history.set(runId, summary.createdAt);
+      this.runs.set(runId, this.historicalRun(summary));
+      this.trimHistoryCache();
     }
+  }
+
+  private historicalRun(summary: RunSummary): ManagedRun {
+    return {
+      summary,
+      tail: Promise.resolve(),
+      pending: 0,
+      leases: 0,
+      writes: 0,
+      accepting: false,
+      logs: [],
+    };
+  }
+
+  private trimHistoryCache(): void {
+    let idle = 0;
+    for (const run of this.runs.values())
+      if (
+        terminal.has(run.summary.executionStatus) &&
+        run !== this.active &&
+        !run.leases &&
+        !run.writes
+      )
+        idle++;
+    for (const [id, run] of this.runs) {
+      if (idle <= this.limits.maxRuns) break;
+      if (
+        terminal.has(run.summary.executionStatus) &&
+        run !== this.active &&
+        !run.leases &&
+        !run.writes &&
+        !this.historyLoads.has(id) &&
+        !run.dirty
+      ) {
+        this.runs.delete(id);
+        idle--;
+      }
+    }
+  }
+
+  private releaseRun(run: ManagedRun): void {
+    run.leases--;
+    this.trimHistoryCache();
   }
 
   private validateStoredSummary(summary: RunSummary, runId: string): void {
@@ -397,21 +482,55 @@ export class RehearsalManager {
       throw new RehearsalError("manager_closed", "Rehearsal manager is closed");
   }
   async wait(runId: string): Promise<RunSummary> {
-    const run = this.getRun(runId);
-    while (!terminal.has(run.summary.executionStatus))
-      await new Promise<void>((resolve) => setTimeout(resolve, 25));
-    if (run.finished) await run.finished;
-    await run.tail;
-    return structuredClone(run.summary);
+    const run = await this.getRun(runId);
+    try {
+      while (!terminal.has(run.summary.executionStatus))
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      if (run.finished) await run.finished;
+      await run.tail;
+      return structuredClone(run.summary);
+    } finally {
+      this.releaseRun(run);
+    }
   }
-  private getRun(runId: string): ManagedRun {
+  private async getRun(runId: string): Promise<ManagedRun> {
     validateRunId(runId);
-    const run = this.runs.get(runId);
-    if (!run)
-      throw new RehearsalError(
-        "not_found",
-        `Rehearsal run not found: ${runId}`
-      );
+    let run = this.runs.get(runId);
+    if (!run) {
+      if (!this.history.has(runId))
+        throw new RehearsalError(
+          "not_found",
+          `Rehearsal run not found: ${runId}`
+        );
+      let loading = this.historyLoads.get(runId);
+      if (!loading) {
+        loading = (async () => {
+          const summary = await this.storage.readTask(runId);
+          this.validateStoredSummary(summary, runId);
+          if (
+            !terminal.has(summary.executionStatus) ||
+            summary.createdAt !== this.history.get(runId)
+          )
+            throw new RehearsalError(
+              "storage",
+              "Historical task identity or terminal state changed"
+            );
+          const loaded = this.historicalRun(summary);
+          this.runs.set(runId, loaded);
+          return loaded;
+        })();
+        this.historyLoads.set(runId, loading);
+      }
+      try {
+        run = await loading;
+      } finally {
+        this.historyLoads.delete(runId);
+      }
+    }
+    run.leases++;
+    // Touch the LRU while its lease prevents concurrent operations from evicting it.
+    this.runs.delete(runId);
+    this.runs.set(runId, run);
     return run;
   }
   private incomplete(summary: RunSummary, reason: string): void {
@@ -430,11 +549,13 @@ export class RehearsalManager {
 
   // Only small state/record/log operations enter this queue; it never awaits runner.run().
   private enqueue<T>(run: ManagedRun, action: () => Promise<T>): Promise<T> {
+    run.writes++;
     const result = run.tail.then(action);
-    run.tail = result.then(
-      () => undefined,
-      () => undefined
-    );
+    const settled = () => {
+      run.writes--;
+      this.trimHistoryCache();
+    };
+    run.tail = result.then(settled, settled);
     result.catch(() => undefined);
     return result;
   }
@@ -443,7 +564,9 @@ export class RehearsalManager {
     run.summary.updatedAt = new Date().toISOString();
     try {
       await this.storage.writeTask(run.summary);
+      run.dirty = false;
     } catch (error) {
+      run.dirty = true;
       run.summary.persistence = "failed";
       throw new RehearsalError(
         "storage",
@@ -538,8 +661,30 @@ export class RehearsalManager {
       ).length;
       if (queued >= this.limits.maxQueuedRuns)
         throw new RehearsalError("queue_full", "Rehearsal queue is full");
-      if (this.runs.size >= this.limits.maxRuns)
-        throw new RehearsalError("run_limit", "Rehearsal run limit reached");
+      // Retry unsaved terminal results before admission/cache accounting. Never
+      // evict their only current evidence; prolonged disk failure bounds admission.
+      for (const run of this.runs.values())
+        if (
+          run.dirty &&
+          terminal.has(run.summary.executionStatus) &&
+          run !== this.active
+        )
+          await this.enqueue(run, () => this.persist(run)).catch(
+            () => undefined
+          );
+      // A terminal but unsettled runner still owns resources and an admission slot.
+      // Persisted completed/failed/cancelled history never consumes new-run capacity.
+      const admitted = [...this.runs.values()].filter(
+        (run) =>
+          !terminal.has(run.summary.executionStatus) ||
+          run === this.active ||
+          run.dirty
+      ).length;
+      if (admitted >= this.limits.maxRuns)
+        throw new RehearsalError(
+          "run_limit",
+          "Rehearsal active-run limit reached"
+        );
       const now = new Date().toISOString(),
         runId = randomUUID();
       const summary: RunSummary = {
@@ -574,11 +719,15 @@ export class RehearsalManager {
         runner: this.runRunner,
         tail: Promise.resolve(),
         pending: 0,
+        leases: 0,
+        writes: 0,
         accepting: true,
         logs: [],
       };
       run.recorder = new RehearsalRecorder(this.storage, summary, this.limits);
       this.runs.set(runId, run);
+      this.history.set(runId, summary.createdAt);
+      this.trimHistoryCache();
       this.queue.push(runId);
       const result = structuredClone(summary);
       setImmediate(() => this.drain());
@@ -599,6 +748,7 @@ export class RehearsalManager {
       this.active = run;
       run.finished = this.execute(run).finally(() => {
         if (this.active === run) this.active = undefined;
+        this.trimHistoryCache();
         if (this.closed) void this.releaseWhenIdle();
         else setImmediate(() => this.drain());
       });
@@ -835,23 +985,25 @@ export class RehearsalManager {
   }
 
   async inspect(runId: string): Promise<RunSummary> {
-    return structuredClone(this.getRun(runId).summary);
+    const run = await this.getRun(runId);
+    try {
+      return structuredClone(run.summary);
+    } finally {
+      this.releaseRun(run);
+    }
   }
 
   async list(options: ListOptions = {}): Promise<ListResult> {
     const { offset, limit } = this.page(options.offset, options.limit);
-    const all = [...this.runs.values()]
-      .map((run) => run.summary)
-      .sort(
-        (a, b) =>
-          a.createdAt.localeCompare(b.createdAt) ||
-          a.runId.localeCompare(b.runId)
-      );
+    const all = [...this.history].sort(
+      (a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0])
+    );
     const runs: RunSummary[] = [],
       bytes = { count: 0 };
-    for (const summary of all.slice(offset, offset + limit)) {
+    for (const [runId] of all.slice(offset, offset + limit)) {
+      const summary = await this.inspect(runId);
       if (!this.fitPage(bytes, summary)) break;
-      runs.push(structuredClone(summary));
+      runs.push(summary);
     }
     const next = offset + runs.length;
     return {
@@ -863,39 +1015,50 @@ export class RehearsalManager {
 
   async cancel(runId: string): Promise<RunSummary> {
     this.assertOpen();
-    const run = this.getRun(runId);
-    if (terminal.has(run.summary.executionStatus)) {
-      await run.tail;
-      return structuredClone(run.summary);
-    }
-    run.shutdownReason = "cancelled";
-    run.accepting = false;
-    run.controller?.abort();
-    run.stop?.(new RehearsalError("run_cancelled", "Run was cancelled"));
-    return this.enqueue(run, async () => {
-      if (!terminal.has(run.summary.executionStatus)) {
-        run.summary.executionStatus = "cancelled";
-        run.recorder?.close();
-        this.incomplete(run.summary, "run-cancelled");
-        await this.persist(run).catch(() => undefined);
+    const run = await this.getRun(runId);
+    try {
+      if (terminal.has(run.summary.executionStatus)) {
+        await run.tail;
+        return structuredClone(run.summary);
       }
-      return structuredClone(run.summary);
-    });
+      // Remove queued tombstones immediately: an unsettled active owner can keep
+      // drain() blocked indefinitely while many queued runs are cancelled.
+      this.queue = this.queue.filter((id) => id !== runId);
+      run.shutdownReason = "cancelled";
+      run.accepting = false;
+      run.controller?.abort();
+      run.stop?.(new RehearsalError("run_cancelled", "Run was cancelled"));
+      return await this.enqueue(run, async () => {
+        if (!terminal.has(run.summary.executionStatus)) {
+          run.summary.executionStatus = "cancelled";
+          run.recorder?.close();
+          this.incomplete(run.summary, "run-cancelled");
+          await this.persist(run).catch(() => undefined);
+        }
+        return structuredClone(run.summary);
+      });
+    } finally {
+      this.releaseRun(run);
+    }
   }
 
   async readInput(runId: string): Promise<FixedInput> {
-    const run = this.getRun(runId);
-    const stored = (await this.storage.readInput(runId)) as FixedInput;
-    const { inputHash, ...body } = stored;
-    if (
-      inputHash !== run.summary.inputHash ||
-      sha256(JSON.stringify(body)) !== inputHash
-    )
-      throw new RehearsalError(
-        "storage",
-        "Persisted rehearsal input hash mismatch"
-      );
-    return deepFreeze(cloneJson(stored)) as unknown as FixedInput;
+    const run = await this.getRun(runId);
+    try {
+      const stored = (await this.storage.readInput(runId)) as FixedInput;
+      const { inputHash, ...body } = stored;
+      if (
+        inputHash !== run.summary.inputHash ||
+        sha256(JSON.stringify(body)) !== inputHash
+      )
+        throw new RehearsalError(
+          "storage",
+          "Persisted rehearsal input hash mismatch"
+        );
+      return deepFreeze(cloneJson(stored)) as unknown as FixedInput;
+    } finally {
+      this.releaseRun(run);
+    }
   }
 
   private async markRecordIssue(
@@ -920,7 +1083,19 @@ export class RehearsalManager {
     runId: string,
     options: ReadEventOptions = {}
   ): Promise<ReadEventResult> {
-    const run = this.getRun(runId),
+    const run = await this.getRun(runId);
+    try {
+      return await this.readRunEvents(run, options);
+    } finally {
+      this.releaseRun(run);
+    }
+  }
+
+  private async readRunEvents(
+    run: ManagedRun,
+    options: ReadEventOptions
+  ): Promise<ReadEventResult> {
+    const runId = run.summary.runId,
       after = options.afterSequence ?? 0;
     const { limit } = this.page(0, options.limit);
     if (!Number.isSafeInteger(after) || after < 0)
@@ -1067,7 +1242,19 @@ export class RehearsalManager {
     runId: string,
     options: ReadLogsOptions = {}
   ): Promise<ReadLogsResult> {
-    const run = this.getRun(runId),
+    const run = await this.getRun(runId);
+    try {
+      return await this.readRunLogs(run, options);
+    } finally {
+      this.releaseRun(run);
+    }
+  }
+
+  private async readRunLogs(
+    run: ManagedRun,
+    options: ReadLogsOptions
+  ): Promise<ReadLogsResult> {
+    const runId = run.summary.runId,
       { offset, limit } = this.page(options.offset, options.limit);
     const text = await this.storage.readLogs(runId);
     const logs = text
@@ -1124,7 +1311,7 @@ export class RehearsalManager {
     }
     this.closePromise = (async () => {
       await this.startTail;
-      for (const run of this.runs.values())
+      for (const run of [...this.runs.values()])
         await this.enqueue(run, async () => {
           if (!terminal.has(run.summary.executionStatus)) {
             run.summary.executionStatus = "interrupted";
