@@ -13,7 +13,7 @@ import {
 import { mkdir, rm, stat, writeFile, copyFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
-import { isIP } from "node:net";
+import net, { isIP } from "node:net";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -264,6 +264,267 @@ function displayProxy(value: string): string {
   }
 }
 
+function parseProxy(value: string): URL {
+  let proxy: URL;
+  try {
+    proxy = new URL(value);
+  } catch {
+    throw new Error("Invalid onboarding proxy URL (credentials redacted)");
+  }
+  if (!["http:", "https:"].includes(proxy.protocol))
+    throw new Error(
+      `Unsupported proxy protocol: ${proxy.protocol}; use an HTTP(S) proxy`
+    );
+  return proxy;
+}
+
+export async function createInstallerNetworking(
+  override?: string,
+  signal?: AbortSignal,
+  env: NodeJS.ProcessEnv = process.env,
+  onLog: (message: string) => void = () => {}
+) {
+  checkCancelled(signal);
+  // Java ignores HTTP_PROXY/HTTPS_PROXY. A job-scoped bridge preserves the same
+  // credentials, TLS-to-proxy and port-scoped NO_PROXY behavior as Node downloads.
+  const selectionEnv = { ...env };
+  const childEnv = { ...env };
+  for (const key of Object.keys(childEnv))
+    if (/^(?:dynamicx_proxy_url|https?_proxy|all_proxy|no_proxy)$/i.test(key))
+      delete childEnv[key];
+  const forced = override ?? selectionEnv.DYNAMICX_PROXY_URL;
+  const allDirect =
+    forced !== undefined
+      ? !forced.trim()
+      : (selectionEnv.no_proxy || selectionEnv.NO_PROXY || "")
+          .split(/[\s,]+/)
+          .includes("*");
+  const candidates = allDirect
+    ? []
+    : forced !== undefined
+    ? [forced]
+    : [
+        selectionEnv.http_proxy ||
+          selectionEnv.HTTP_PROXY ||
+          selectionEnv.all_proxy ||
+          selectionEnv.ALL_PROXY ||
+          "",
+        selectionEnv.https_proxy ||
+          selectionEnv.HTTPS_PROXY ||
+          selectionEnv.all_proxy ||
+          selectionEnv.ALL_PROXY ||
+          "",
+      ];
+  for (const candidate of candidates)
+    if (candidate.trim()) parseProxy(candidate.trim());
+  const directArgs = [
+    "-Djava.net.useSystemProxies=false",
+    "-DsocksProxyHost=",
+    "-Dhttp.proxyHost=",
+    "-Dhttps.proxyHost=",
+    "-Dhttp.nonProxyHosts=",
+  ];
+  if (!candidates.some((candidate) => candidate.trim()))
+    return { args: directArgs, env: childEnv, close: async () => {} };
+
+  const sockets = new Set<net.Socket>();
+  const requests = new Set<http.ClientRequest>();
+  const transfers = new Set<AbortController>();
+  const pending = new Set<Promise<unknown>>();
+  const watch = (socket: net.Socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    return socket;
+  };
+  const redact = (message: string) =>
+    message.replace(/(https?:\/\/)[^\s/@]+(?::[^\s/@]*)?@/gi, "$1[redacted]@");
+  const server = http.createServer((request, response) => {
+    const controller = new AbortController();
+    transfers.add(controller);
+    const abort = () => controller.abort();
+    response.once("close", abort);
+    const action = (async () => {
+      if (request.method !== "GET" && request.method !== "HEAD")
+        throw new Error("Installer proxy only supports HTTP downloads");
+      const target = new URL(request.url || "");
+      if (target.protocol !== "http:")
+        throw new Error("Use CONNECT for HTTPS installer downloads");
+      const scope = transferScope(controller.signal, 180000);
+      try {
+        const upstream = await requestStream(
+          target,
+          resolveOnboardingProxy(target.toString(), override, selectionEnv),
+          scope.signal
+        );
+        const headers = { ...upstream.headers };
+        delete headers["proxy-authenticate"];
+        response.writeHead(upstream.statusCode || 502, headers);
+        await pipeline(upstream, response);
+      } finally {
+        scope.dispose();
+      }
+    })()
+      .catch((error) => {
+        onLog(`Java installer proxy: ${redact((error as Error).message)}`);
+        if (!response.headersSent) response.writeHead(502);
+        response.end("Installer proxy request failed");
+      })
+      .finally(() => {
+        transfers.delete(controller);
+        response.removeListener("close", abort);
+      });
+    pending.add(action);
+    void action.then(() => pending.delete(action));
+  });
+  server.on("connection", watch);
+  server.on("connect", (request, rawClient, head) => {
+    const client = rawClient as net.Socket;
+    let upstream: net.Socket | undefined;
+    let active: http.ClientRequest | undefined;
+    const fail = (error: Error) => {
+      onLog(`Java installer proxy: ${redact(error.message)}`);
+      active?.destroy();
+      upstream?.destroy();
+      client.destroy();
+    };
+    client.on("error", () => {
+      upstream?.destroy();
+      active?.destroy();
+    });
+    client.once("close", () => {
+      upstream?.destroy();
+      active?.destroy();
+    });
+    const connected = (socket: net.Socket, upstreamHead?: Buffer) => {
+      socket.setTimeout(0);
+      upstream = watch(socket);
+      socket.on("error", fail);
+      socket.once("close", () => client.destroy());
+      if (client.destroyed) return void socket.destroy();
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (upstreamHead?.length) client.write(upstreamHead);
+      if (head.length) socket.write(head);
+      client.pipe(socket).pipe(client);
+    };
+    try {
+      const target = new URL(`https://${request.url || ""}`);
+      if (
+        target.username ||
+        target.password ||
+        target.pathname !== "/" ||
+        target.search ||
+        target.hash
+      )
+        throw new Error("Invalid installer CONNECT authority");
+      const value = resolveOnboardingProxy(
+        target.toString(),
+        override,
+        selectionEnv
+      );
+      const host = target.hostname.replace(/^\[|\]$/g, "");
+      const port = Number(target.port || 443);
+      if (!value) {
+        upstream = watch(net.connect({ host, port }));
+        upstream.setTimeout(30000, () =>
+          fail(new Error("Installer direct CONNECT timed out"))
+        );
+        upstream.once("error", fail);
+        upstream.once("connect", () => connected(upstream!));
+      } else {
+        const proxy = parseProxy(value);
+        const proxyHost = proxy.hostname.replace(/^\[|\]$/g, "");
+        const headers: http.OutgoingHttpHeaders = {
+          Host: `${target.hostname}:${port}`,
+        };
+        if (proxy.username || proxy.password)
+          headers["Proxy-Authorization"] = `Basic ${Buffer.from(
+            `${decodeURIComponent(proxy.username)}:${decodeURIComponent(
+              proxy.password
+            )}`
+          ).toString("base64")}`;
+        active = (proxy.protocol === "https:" ? https : http).request({
+          hostname: proxyHost,
+          port: proxy.port || (proxy.protocol === "https:" ? 443 : 80),
+          servername: isIP(proxyHost) ? "" : proxyHost,
+          method: "CONNECT",
+          path: `${target.hostname}:${port}`,
+          headers,
+          agent: false,
+        });
+        requests.add(active);
+        const outbound = active;
+        outbound.once("close", () => requests.delete(outbound));
+        outbound.once("error", fail);
+        outbound.once("connect", (response, socket, upstreamHead) => {
+          if (response.statusCode !== 200) {
+            socket.destroy();
+            return fail(
+              new Error(
+                `Installer proxy CONNECT failed with HTTP ${response.statusCode}`
+              )
+            );
+          }
+          connected(socket, upstreamHead);
+        });
+        outbound.once("response", (response) => {
+          response.destroy();
+          fail(
+            new Error(
+              `Installer proxy CONNECT failed with HTTP ${response.statusCode}`
+            )
+          );
+        });
+        outbound.setTimeout(30000, () =>
+          fail(new Error("Installer proxy CONNECT timed out"))
+        );
+        outbound.end();
+      }
+    } catch (error) {
+      fail(error as Error);
+    }
+  });
+  let closing: Promise<void> | undefined;
+  const close = () => {
+    if (closing) return closing;
+    signal?.removeEventListener("abort", abort);
+    closing = new Promise<void>((ok) => server.close(() => ok()));
+    for (const controller of transfers) controller.abort();
+    for (const request of requests) request.destroy();
+    for (const socket of sockets) socket.destroy();
+    closing = Promise.all([closing, Promise.allSettled([...pending])]).then(
+      () => {}
+    );
+    return closing;
+  };
+  const abort = () => {
+    void close();
+  };
+  await new Promise<void>((ok, bad) => {
+    server.once("error", bad);
+    server.listen(0, "127.0.0.1", () => {
+      server.removeListener("error", bad);
+      ok();
+    });
+  });
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) {
+    await close();
+    checkCancelled(signal);
+  }
+  const port = (server.address() as net.AddressInfo).port;
+  return {
+    args: [
+      ...directArgs,
+      "-Dhttp.proxyHost=127.0.0.1",
+      `-Dhttp.proxyPort=${port}`,
+      "-Dhttps.proxyHost=127.0.0.1",
+      `-Dhttps.proxyPort=${port}`,
+    ],
+    env: childEnv,
+    close,
+  };
+}
+
 function transferScope(signal: AbortSignal | undefined, timeoutMs: number) {
   const controller = new AbortController();
   const abort = () => controller.abort(new Error("Download cancelled"));
@@ -339,12 +600,7 @@ function requestStream(
           receive
         );
       } else {
-        const proxy = new URL(proxyValue);
-        if (!["http:", "https:"].includes(proxy.protocol)) {
-          throw new Error(
-            `Unsupported proxy protocol: ${proxy.protocol}; use an HTTP(S) proxy`
-          );
-        }
+        const proxy = parseProxy(proxyValue);
         const proxyClient = proxy.protocol === "https:" ? https : http;
         const proxyHeaders: http.OutgoingHttpHeaders = {};
         if (proxy.username || proxy.password) {
@@ -555,6 +811,39 @@ function isAcceptedJavaClientEntry(name: string): boolean {
   );
 }
 
+function publishJavaClient(
+  staging: string,
+  destination: string,
+  signal?: AbortSignal
+) {
+  const backup = `${destination}.backup-${randomUUID()}`;
+  assertNoLinks(destination);
+  checkCancelled(signal);
+  let backedUp = false;
+  try {
+    if (pathPresent(destination)) {
+      renameSync(destination, backup);
+      backedUp = true;
+    }
+    // All publication operations are synchronous: cancellation cannot interleave.
+    checkCancelled(signal);
+    renameSync(staging, destination);
+  } catch (error) {
+    if (backedUp) {
+      try {
+        renameSync(backup, destination);
+      } catch (restoreError) {
+        throw new AggregateError(
+          [error, restoreError],
+          `Java resource publication failed; previous resources retained at ${backup}`
+        );
+      }
+    }
+    throw error;
+  }
+  return backedUp ? backup : undefined;
+}
+
 async function extractJavaClientJar(
   jarPath: string,
   destDir: string,
@@ -637,10 +926,13 @@ async function extractJavaClientJar(
     }
     checkCancelled(signal);
     await mkdir(dirname(destDir), { recursive: true });
-    checkCancelled(signal);
-    await rm(destDir, { recursive: true, force: true });
-    checkCancelled(signal);
-    renameSync(staging, destDir);
+    const backup = publishJavaClient(staging, destDir, signal);
+    if (backup)
+      await rm(backup, { recursive: true, force: true }).catch((error) =>
+        process.stderr.write(
+          `Could not remove previous Java resources: ${error.message}\n`
+        )
+      );
     return count;
   } catch (error) {
     await rm(staging, { recursive: true, force: true }).catch(() => {});
@@ -831,6 +1123,7 @@ async function executeInstaller(options: {
   installerName: string;
   jobId: string;
   signal: AbortSignal;
+  env: NodeJS.ProcessEnv;
   timeoutMs: number;
   onLog: (line: string) => void;
 }) {
@@ -841,6 +1134,7 @@ async function executeInstaller(options: {
     installerName,
     jobId,
     signal,
+    env,
     timeoutMs,
     onLog,
   } = options;
@@ -851,6 +1145,7 @@ async function executeInstaller(options: {
     [...prefixArgs, "-jar", installerName, "--installServer"],
     {
       cwd,
+      env,
       shell: false,
       windowsHide: true,
       detached: process.platform !== "win32",
@@ -909,6 +1204,9 @@ export class OnboardingManager {
   private jobs = new Map<string, OnboardingJob>();
   private abortController: AbortController | null = null;
   private transport: OnboardingTransport;
+  private work = new Map<Promise<unknown>, AbortController>();
+  private closed = false;
+  private closePromise?: Promise<void>;
 
   constructor(
     private root: string,
@@ -1298,7 +1596,33 @@ export class OnboardingManager {
     return this.cloneJob(finished);
   }
 
+  private track<T>(
+    controller: AbortController,
+    action: () => Promise<T>
+  ): Promise<T> {
+    const pending = Promise.resolve().then(action);
+    this.work.set(pending, controller);
+    const finished = () => {
+      this.work.delete(pending);
+    };
+    void pending.then(finished, finished);
+    return pending;
+  }
+
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
+    this.closed = true;
+    // Keep cancelled work tracked until filesystem rollback and child-tree cleanup finish.
+    this.closePromise = Promise.allSettled([...this.work.keys()]).then(
+      () => {}
+    );
+    this.cancelJob();
+    for (const controller of this.work.values()) controller.abort();
+    return this.closePromise;
+  }
+
   startInstall(input: OnboardingInstallRequest = {}): OnboardingJob {
+    if (this.closed) throw new Error("Onboarding manager is closed");
     if (this.activeJob && this.activeJob.status === "running") {
       throw new OnboardingConflictError(
         "An onboarding job is already running",
@@ -1382,14 +1706,15 @@ export class OnboardingManager {
     };
     this.activeJob = job;
     this.jobs.set(job.id, job);
-    this.abortController = new AbortController();
+    const controller = new AbortController();
+    this.abortController = controller;
+    // Register before notifying observers, which may cancel or close synchronously.
+    this.track(controller, () => this.runJob(job, controller.signal));
     this.appendLog(
       job,
       `Starting onboarding (${source}, Java ${version}) via proxy ${this.proxy}`
     );
     this.emitJob(job);
-
-    void this.runJob(job, this.abortController.signal);
     return this.cloneJob(job)!;
   }
 
@@ -1695,16 +2020,29 @@ export class OnboardingManager {
       step.progress = 55;
       this.recalcProgress(job);
       this.emitJob(job);
-      await executeInstaller({
-        command: javaCommand,
-        prefixArgs: this.options.javaArgs || [],
-        cwd: staging,
-        installerName,
-        jobId: job.id,
+      const installerLog = (line: string) =>
+        this.appendLog(job, `[installer] ${line}`);
+      const networking = await createInstallerNetworking(
+        this.options.proxy,
         signal,
-        timeoutMs: this.options.installerTimeoutMs ?? 10 * 60 * 1000,
-        onLog: (line) => this.appendLog(job, `[installer] ${line}`),
-      });
+        process.env,
+        installerLog
+      );
+      try {
+        await executeInstaller({
+          command: javaCommand,
+          prefixArgs: [...(this.options.javaArgs || []), ...networking.args],
+          env: networking.env,
+          cwd: staging,
+          installerName,
+          jobId: job.id,
+          signal,
+          timeoutMs: this.options.installerTimeoutMs ?? 10 * 60 * 1000,
+          onLog: installerLog,
+        });
+      } finally {
+        await networking.close();
+      }
       checkCancelled(signal);
       assertOwnedServer(staging, job.id);
       const layout = javaLayout(staging, loader, loaderVersion, job.version);
@@ -2034,6 +2372,18 @@ export class OnboardingManager {
   }
 
   async importApk(input: OnboardingImportApkRequest) {
+    if (this.closed) throw new Error("Onboarding manager is closed");
+    const controller = new AbortController();
+    return this.track(controller, () =>
+      this.runImportApk(input, controller.signal)
+    );
+  }
+
+  private async runImportApk(
+    input: OnboardingImportApkRequest,
+    signal: AbortSignal
+  ) {
+    checkCancelled(signal);
     if (
       input.version !== undefined &&
       !BEDROCK_VERSIONS.includes(input.version as any)
@@ -2061,6 +2411,7 @@ export class OnboardingManager {
         : `Minecraft_${version}.apk`;
       const bedrockDir = join(this.resRoot, "resources", "bedrock");
       await mkdir(bedrockDir, { recursive: true });
+      checkCancelled(signal);
       const targetFile = join(bedrockDir, safeName);
       await writeFile(targetFile, Buffer.from(input.base64, "base64"));
       importSource = targetFile;
@@ -2073,7 +2424,9 @@ export class OnboardingManager {
       );
     }
 
+    checkCancelled(signal);
     const result = await this.resources.import(version, importSource);
+    checkCancelled(signal);
     this.onEvent({ type: "resources" });
     const status = this.getStatus();
     this.onEvent({ type: "onboarding", status, job: status.job });

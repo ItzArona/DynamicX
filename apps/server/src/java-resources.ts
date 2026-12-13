@@ -242,22 +242,25 @@ export class JavaResources {
   private registry = new Map<string, Pack>();
   private loaded = new Map<string, Loaded>();
   private definitions = new Map<string, BlockDefinition>();
+  private mutations: Promise<void> = Promise.resolve();
   constructor(private root: string, private data: string) {}
   private folder(id: string) {
     if (!UUID.test(id)) throw new Error("Invalid Java resource ID");
     return join(this.data, "java-resources", id);
   }
   async init() {
-    await mkdir(join(this.data, "java-resources"), { recursive: true });
-    const file = join(this.data, "java-resources.json");
-    if (existsSync(file))
-      for (const pack of JSON.parse(await readFile(file, "utf8"))) {
-        this.folder(pack.id);
-        this.registry.set(pack.id, {
-          ...pack,
-          source: restorePath(pack.source, this.root, this.data),
-        });
-      }
+    await this.mutate(async () => {
+      await mkdir(join(this.data, "java-resources"), { recursive: true });
+      const file = join(this.data, "java-resources.json");
+      if (existsSync(file))
+        for (const pack of JSON.parse(await readFile(file, "utf8"))) {
+          this.folder(pack.id);
+          this.registry.set(pack.id, {
+            ...pack,
+            source: restorePath(pack.source, this.root, this.data),
+          });
+        }
+    });
     const resRoot = process.env.DYNAMICX_RES_ROOT
       ? resolve(this.root, process.env.DYNAMICX_RES_ROOT)
       : join(this.root, ".dynamicx-res");
@@ -282,21 +285,35 @@ export class JavaResources {
         }
       }
   }
+  private mutate<T>(action: () => Promise<T>): Promise<T> {
+    // Hold the queue through save, rollback and snapshot cleanup, not just rename.
+    const result = this.mutations.then(action);
+    this.mutations = result.then(
+      () => {},
+      () => {}
+    );
+    return result;
+  }
   private async save() {
     const file = join(this.data, "java-resources.json"),
-      tmp = file + ".tmp";
-    await writeFile(
-      tmp,
-      JSON.stringify(
-        [...this.registry.values()].map((p) => ({
-          ...p,
-          source: storePath(p.source, this.root, this.data),
-        })),
-        null,
-        2
-      )
-    );
-    await rename(tmp, file);
+      tmp = `${file}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(
+        tmp,
+        JSON.stringify(
+          [...this.registry.values()].map((p) => ({
+            ...p,
+            source: storePath(p.source, this.root, this.data),
+          })),
+          null,
+          2
+        ),
+        { flag: "wx" }
+      );
+      await rename(tmp, file);
+    } finally {
+      await rm(tmp, { force: true }).catch(() => {});
+    }
   }
   private base(version: string) {
     return [...this.registry.values()].find(
@@ -337,6 +354,13 @@ export class JavaResources {
     version: string,
     input: string,
     kind: "vanilla" | "mod" = "vanilla"
+  ) {
+    return this.mutate(() => this.importSnapshot(version, input, kind));
+  }
+  private async importSnapshot(
+    version: string,
+    input: string,
+    kind: "vanilla" | "mod"
   ) {
     if (!JAVA_VERSIONS.includes(version as any))
       throw new Error("Unsupported Java target");

@@ -10,7 +10,9 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import fs, { existsSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { spawn } from "node:child_process";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -25,6 +27,7 @@ import {
   DEFAULT_PROXY_URL,
   defaultOnboardingTransport,
   resolveOnboardingProxy,
+  createInstallerNetworking,
   OnboardingManager,
   type OnboardingTransport,
 } from "../apps/server/src/onboarding.js";
@@ -64,7 +67,8 @@ async function fakeJava(root: string, mode = "success") {
 const fs = require('node:fs');
 const path = require('node:path');
 const cp = require('node:child_process');
-const args = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const args = rawArgs.filter(arg => !arg.startsWith('-D'));
 if (args[0] !== '-jar' || !args.includes('--installServer')) process.exit(12);
 const root = process.cwd();
 fs.writeFileSync(path.join(root, 'installer-invocation.json'), JSON.stringify({ args, cwd: root, pid: process.pid }));
@@ -1508,5 +1512,581 @@ test("transport validates HTTPS directly and through authenticated HTTP(S) CONNE
   } finally {
     await origin.close();
     tls.setDefaultCACertificates(savedCAs);
+  }
+});
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((ok) => {
+    resolve = ok;
+  });
+  return { promise, resolve };
+}
+
+for (const failure of ["cancel", "rename", "success"] as const)
+  test(`client extraction publication preserves prior resources on ${failure}`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "dynamicx-client-publication-"));
+    const resources = new Resources(root, join(root, "data"));
+    await resources.init();
+    const destination = join(root, ".dynamicx-res/resources/java/1.21.1");
+    const jar = buildSyntheticJavaClientJar();
+    const manager = new OnboardingManager(root, resources, () => {}, {
+      proxy: "",
+      transport: {
+        async fetchJson(url) {
+          return url.includes("version_manifest")
+            ? {
+                versions: [
+                  { id: "1.21.1", url: "https://fixture.invalid/meta" },
+                ],
+              }
+            : {
+                downloads: {
+                  client: { url: "https://fixture.invalid/client.jar" },
+                },
+              };
+        },
+        async downloadFile(_url, path) {
+          await put(path, jar);
+          return {
+            bytes: jar.length,
+            sha1: createHash("sha1").update(jar).digest("hex"),
+            sha256: createHash("sha256").update(jar).digest("hex"),
+          };
+        },
+      },
+    });
+    await put(join(destination, "old-sentinel.txt"), "keep original bytes");
+    const rename = fs.renameSync;
+    let backedUp = false,
+      injected = false;
+    const mock = t.mock.method(fs, "renameSync", (from, to) => {
+      if (String(from) === destination) {
+        rename(from, to);
+        backedUp = true;
+        if (failure === "cancel") {
+          injected = true;
+          manager.cancelJob();
+        }
+        return;
+      }
+      if (
+        String(from).includes(".staging-") &&
+        String(to) === destination &&
+        failure === "rename"
+      ) {
+        injected = true;
+        throw new Error("injected client publication failure");
+      }
+      return rename(from, to);
+    });
+    syncBuiltinESMExports();
+    try {
+      const job = manager.startInstall();
+      const finished = await waitForJob(manager, job.id);
+      await manager.close();
+      assert.ok(backedUp);
+      if (failure === "success") {
+        assert.equal(finished.status, "completed", finished.error);
+        assert.equal(existsSync(join(destination, "old-sentinel.txt")), false);
+        assert.ok(existsSync(join(destination, "version.json")));
+      } else {
+        assert.ok(injected);
+        assert.equal(
+          finished.status,
+          failure === "cancel" ? "cancelled" : "failed"
+        );
+        assert.equal(
+          await readFile(join(destination, "old-sentinel.txt"), "utf8"),
+          "keep original bytes"
+        );
+        assert.deepEqual(await readdir(destination), ["old-sentinel.txt"]);
+      }
+      assert.deepEqual(await readdir(dirname(destination)), ["1.21.1"]);
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+      await manager.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+test("manager close aborts downloads and awaits just-cancelled work and current work", async () => {
+  const root = await mkdtemp(join(tmpdir(), "dynamicx-onboarding-close-"));
+  const resources = new Resources(root, join(root, "data"));
+  await resources.init();
+  const releases = [deferred(), deferred()],
+    entered = [deferred(), deferred()];
+  const signals: AbortSignal[] = [];
+  const manager = new OnboardingManager(root, resources, () => {}, {
+    proxy: "",
+    transport: {
+      async fetchJson(_url, { signal }) {
+        const index = signals.length;
+        signals.push(signal!);
+        entered[index].resolve();
+        await releases[index].promise;
+        if (signal?.aborted) throw new Error("fixture cancelled after cleanup");
+        throw new Error("fixture unexpectedly not cancelled");
+      },
+      async downloadFile() {
+        throw new Error("unexpected download");
+      },
+    },
+  });
+  try {
+    const first = manager.startInstall();
+    await entered[0].promise;
+    manager.cancelJob(first.id);
+    const second = manager.startInstall();
+    await entered[1].promise;
+    const closing = manager.close();
+    assert.equal(manager.close(), closing);
+    assert.ok(signals.every((signal) => signal.aborted));
+    assert.throws(() => manager.startInstall(), /closed/);
+    await assert.rejects(manager.importApk({ path: root }), /closed/);
+    let closed = false;
+    void closing.then(() => {
+      closed = true;
+    });
+    releases[1].resolve();
+    await new Promise((ok) => setImmediate(ok));
+    assert.equal(closed, false, "cancelled predecessor is still cleaning up");
+    releases[0].resolve();
+    await closing;
+    assert.equal(manager.getJob(second.id)?.status, "cancelled");
+    assert.equal(closed, true);
+  } finally {
+    for (const release of releases) release.resolve();
+    await manager.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Service.close cancels onboarding immediately before waiting for runtime shutdown", async (t) => {
+  const root = await mkdtemp(
+    join(tmpdir(), "dynamicx-service-onboarding-close-")
+  );
+  const service = new Service(root, join(root, "data"), 0);
+  const entered = deferred(),
+    release = deferred(),
+    runtime = deferred();
+  let signal: AbortSignal | undefined;
+  const manager = new OnboardingManager(root, service.resources, () => {}, {
+    proxy: "",
+    transport: {
+      async fetchJson(_url, options) {
+        signal = options.signal;
+        entered.resolve();
+        await release.promise;
+        throw new Error("cancelled fixture");
+      },
+      async downloadFile() {
+        throw new Error("unexpected download");
+      },
+    },
+  });
+  (service as any).onboarding = manager;
+  (service as any).rehearsalOpening = runtime.promise.then(() => ({
+    close: async () => {},
+  }));
+  t.mock.method(service.engine, "close", async () => {});
+  try {
+    manager.startInstall();
+    await entered.promise;
+    const closing = service.close();
+    assert.ok(
+      signal?.aborted,
+      "must not wait for unrelated runtime before aborting"
+    );
+    runtime.resolve();
+    let closed = false;
+    void closing.then(() => {
+      closed = true;
+    });
+    await new Promise((ok) => setImmediate(ok));
+    assert.equal(closed, false, "service must await onboarding cleanup");
+    release.resolve();
+    await closing;
+    assert.equal(closed, true);
+  } finally {
+    release.resolve();
+    runtime.resolve();
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+for (const cancelledFirst of [false, true])
+  test(`manager close waits for owned installer tree (already cancelled: ${cancelledFirst})`, async () => {
+    const root = await mkdtemp(join(tmpdir(), "dynamicx-installer-close-"));
+    const resources = new Resources(root, join(root, "data"));
+    await resources.init();
+    const manager = new OnboardingManager(root, resources, () => {}, {
+      proxy: "",
+      transport: installerTransport(),
+      ...(await fakeJava(root, "hang")),
+    });
+    try {
+      const job = manager.startInstall({
+        installJavaResources: false,
+        installJavaServer: true,
+      });
+      const parent = join(root, ".dynamicx-res/servers/java");
+      const staging = join(parent, `.neoforge-1.21.1.install-${job.id}`);
+      await until(
+        () => existsSync(join(staging, "child-pid.txt")),
+        "installer did not start"
+      );
+      const invocation = JSON.parse(
+        await readFile(join(staging, "installer-invocation.json"), "utf8")
+      );
+      const childPid = Number(
+        await readFile(join(staging, "child-pid.txt"), "utf8")
+      );
+      if (cancelledFirst) manager.cancelJob(job.id);
+      await manager.close();
+      assert.equal(isRunning(invocation.pid), false);
+      assert.equal(isRunning(childPid), false);
+      assert.equal(existsSync(staging), false);
+      assert.equal(existsSync(join(parent, "neoforge-1.21.1")), false);
+    } finally {
+      await manager.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+function bridgeUrl(
+  network: Awaited<ReturnType<typeof createInstallerNetworking>>
+) {
+  const port = network.args
+    .filter((arg) => arg.startsWith("-Dhttp.proxyPort="))
+    .at(-1)
+    ?.split("=")[1];
+  assert.ok(port, "bridge must supply JVM proxy properties");
+  return `http://127.0.0.1:${port}`;
+}
+
+test("installer networking preserves explicit/env/direct overrides without leaking credentials to JVM", async () => {
+  for (const [override, env] of [
+    ["", { HTTPS_PROXY: "socks5://secret:password@invalid:1234" }],
+    [
+      undefined,
+      {
+        DYNAMICX_PROXY_URL: "",
+        ALL_PROXY: "socks5://secret:password@invalid:1234",
+      },
+    ],
+    [
+      undefined,
+      { NO_PROXY: "*", ALL_PROXY: "socks5://secret:password@invalid:1234" },
+    ],
+    [undefined, {}],
+  ] as Array<[string | undefined, NodeJS.ProcessEnv]>) {
+    const network = await createInstallerNetworking(override, undefined, env);
+    try {
+      assert.ok(network.args.includes("-Dhttp.proxyHost="));
+      assert.ok(
+        !network.args.some((arg) => arg.startsWith("-Dhttp.proxyPort="))
+      );
+      assert.deepEqual(network.env, {});
+    } finally {
+      await network.close();
+    }
+  }
+  for (const value of [
+    "socks5://alice:secret@invalid:3210",
+    "https://alice:secret@[",
+  ])
+    await assert.rejects(
+      createInstallerNetworking(value, undefined, {}),
+      (error: Error) => {
+        assert.doesNotMatch(error.message, /alice|secret/);
+        assert.match(
+          error.message,
+          /Unsupported proxy protocol|Invalid onboarding proxy/
+        );
+        return true;
+      }
+    );
+});
+
+test("installer bridge applies authenticated protocol proxy and port-scoped NO_PROXY per request", async () => {
+  const direct = await loopback(
+    http.createServer((_req, res) => res.end('{"direct":true}'))
+  );
+  let requests = 0;
+  const proxy = await loopback(
+    http.createServer((request, response) => {
+      requests++;
+      assert.equal(
+        request.headers["proxy-authorization"],
+        `Basic ${Buffer.from("alice:p@ss").toString("base64")}`
+      );
+      response.end('{"proxied":true}');
+    })
+  );
+  const credentials = proxy.url.replace("//", "//alice:p%40ss@");
+  const network = await createInstallerNetworking(undefined, undefined, {
+    HTTP_PROXY: credentials,
+    HTTPS_PROXY: "http://unused.invalid:1",
+    NO_PROXY: `127.0.0.1:${direct.port}`,
+  });
+  try {
+    const proxyUrl = bridgeUrl(network);
+    assert.deepEqual(
+      await defaultOnboardingTransport.fetchJson(direct.url, {
+        proxy: proxyUrl,
+      }),
+      { direct: true }
+    );
+    assert.deepEqual(
+      await defaultOnboardingTransport.fetchJson("http://remote.invalid/data", {
+        proxy: proxyUrl,
+      }),
+      { proxied: true }
+    );
+    assert.equal(requests, 1);
+    assert.doesNotMatch(JSON.stringify(network), /alice|p%40ss|p@ss/);
+  } finally {
+    await network.close();
+    await direct.close();
+    await proxy.close();
+  }
+});
+
+test("installer HTTPS tunnels preserve authentication, TLS validation, override precedence and bypass", async () => {
+  const savedCAs = tls.getCACertificates("default");
+  tls.setDefaultCACertificates([...savedCAs, LOOPBACK_CERT]);
+  const credentials = { key: LOOPBACK_KEY, cert: LOOPBACK_CERT };
+  const origin = await loopback(
+    https.createServer(credentials, (req, res) => {
+      assert.equal(req.headers["proxy-authorization"], undefined);
+      res.end('{"secure":true}');
+    })
+  );
+  try {
+    for (const secureProxy of [false, true]) {
+      let connections = 0;
+      const server = secureProxy
+        ? https.createServer(credentials)
+        : http.createServer();
+      server.on("connect", (req, client, head) => {
+        connections++;
+        assert.equal(
+          req.headers["proxy-authorization"],
+          `Basic ${Buffer.from("alice:secret").toString("base64")}`
+        );
+        const upstream = net.connect(origin.port, "127.0.0.1", () => {
+          client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+          if (head.length) upstream.write(head);
+          client.pipe(upstream).pipe(client);
+        });
+        upstream.on("error", () => client.destroy());
+        client.on("error", () => upstream.destroy());
+        client.on("close", () => upstream.destroy());
+      });
+      const proxy = await loopback(server);
+      const proxyValue = proxy.url.replace("//", "//alice:secret@");
+      const modes: Array<[string | undefined, NodeJS.ProcessEnv, boolean]> = [
+        [
+          undefined,
+          { HTTPS_PROXY: proxyValue, HTTP_PROXY: "http://unused.invalid:1" },
+          true,
+        ],
+        [undefined, { ALL_PROXY: proxyValue }, true],
+        [undefined, { DYNAMICX_PROXY_URL: proxyValue, NO_PROXY: "*" }, true],
+        [
+          proxyValue,
+          { DYNAMICX_PROXY_URL: "socks5://ignored.invalid", NO_PROXY: "*" },
+          true,
+        ],
+        [
+          undefined,
+          { HTTPS_PROXY: proxyValue, NO_PROXY: `127.0.0.1:${origin.port}` },
+          false,
+        ],
+      ];
+      try {
+        for (const [override, env, proxied] of modes) {
+          const before = connections;
+          const logs: string[] = [];
+          const network = await createInstallerNetworking(
+            override,
+            undefined,
+            env,
+            (line) => logs.push(line)
+          );
+          try {
+            assert.deepEqual(
+              await defaultOnboardingTransport.fetchJson(origin.url, {
+                proxy: bridgeUrl(network),
+              }),
+              { secure: true }
+            );
+            assert.equal(connections, before + (proxied ? 1 : 0));
+            assert.doesNotMatch(
+              JSON.stringify({ args: network.args, env: network.env, logs }),
+              /alice|secret/
+            );
+          } finally {
+            await network.close();
+          }
+        }
+      } finally {
+        await proxy.close();
+      }
+    }
+  } finally {
+    await origin.close();
+    tls.setDefaultCACertificates(savedCAs);
+  }
+});
+
+test("installer networking abort closes the bridge and active CONNECT sockets", async () => {
+  const connected = deferred();
+  const server = http.createServer();
+  server.on("connect", (_request, socket) => {
+    socket.on("error", () => {});
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    connected.resolve();
+  });
+  const upstream = await loopback(server);
+  const controller = new AbortController();
+  const network = await createInstallerNetworking(
+    upstream.url,
+    controller.signal,
+    {}
+  );
+  const url = bridgeUrl(network);
+  const request = http.request(url, {
+    method: "CONNECT",
+    path: "fixture.invalid:443",
+  });
+  request.on("error", () => {});
+  request.once("connect", (_res, socket) => {
+    socket.on("error", () => {});
+  });
+  request.end();
+  try {
+    await connected.promise;
+    controller.abort();
+    await network.close();
+    await assert.rejects(
+      defaultOnboardingTransport.fetchJson("http://fixture.invalid", {
+        proxy: url,
+        timeoutMs: 1000,
+      })
+    );
+  } finally {
+    request.destroy();
+    await network.close();
+    await upstream.close();
+  }
+});
+
+async function runJava(args: string[], env: NodeJS.ProcessEnv) {
+  const command = process.env.JAVA_HOME
+    ? join(
+        process.env.JAVA_HOME,
+        "bin",
+        process.platform === "win32" ? "java.exe" : "java"
+      )
+    : "java";
+  const child = spawn(command, args, {
+    env,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "",
+    stderr = "";
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk.toString();
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk.toString();
+  });
+  const timer = setTimeout(() => child.kill(), 15000);
+  try {
+    const code = await new Promise<number | null>((ok, bad) => {
+      child.once("error", bad);
+      child.once("close", ok);
+    });
+    assert.equal(code, 0, stderr);
+    return stdout;
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode === null) child.kill();
+  }
+}
+
+test("real JVM environment-only proxy is DIRECT while installer networking makes actual HTTP requests via the bridge", async (t) => {
+  try {
+    await runJava(["-version"], process.env);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return t.skip("Java runtime is not installed");
+    throw error;
+  }
+  const root = await mkdtemp(join(tmpdir(), "dynamicx-jvm-proxy-"));
+  const source = join(root, "InstallerProxyProbe.java");
+  await writeFile(
+    source,
+    `
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+public class InstallerProxyProbe {
+  public static void main(String[] args) throws Exception {
+    URI uri = URI.create(args[0]);
+    System.out.println("SELECTED=" + ProxySelector.getDefault().select(uri).get(0).type());
+    if (args.length > 1) {
+      URLConnection connection = uri.toURL().openConnection();
+      connection.setConnectTimeout(3000); connection.setReadTimeout(3000);
+      try (var input = connection.getInputStream()) {
+        System.out.println(new String(input.readAllBytes(), StandardCharsets.UTF_8));
+      }
+    }
+  }
+}
+`
+  );
+  let requests = 0;
+  const proxy = await loopback(
+    http.createServer((request, response) => {
+      requests++;
+      assert.equal(
+        request.headers["proxy-authorization"],
+        `Basic ${Buffer.from("jvm:secret").toString("base64")}`
+      );
+      response.end("JVM_PROXY_OK");
+    })
+  );
+  const env = { ...process.env };
+  for (const key of Object.keys(env))
+    if (
+      /^(?:dynamicx_proxy_url|https?_proxy|all_proxy|no_proxy|java_tool_options|jdk_java_options|_java_options)$/i.test(
+        key
+      )
+    )
+      delete env[key];
+  env.HTTP_PROXY = proxy.url.replace("//", "//jvm:secret@");
+  env.HTTPS_PROXY = env.HTTP_PROXY;
+  const network = await createInstallerNetworking(undefined, undefined, env);
+  try {
+    const onlyEnv = await runJava([source, "http://fixture.invalid"], env);
+    assert.match(onlyEnv, /SELECTED=DIRECT/);
+    assert.equal(requests, 0);
+    const mapped = await runJava(
+      [...network.args, source, "http://fixture.invalid", "download"],
+      network.env
+    );
+    assert.match(mapped, /SELECTED=HTTP/);
+    assert.match(mapped, /JVM_PROXY_OK/);
+    assert.equal(requests, 1);
+    assert.doesNotMatch(JSON.stringify(network.args), /jvm:|secret/);
+  } finally {
+    await network.close();
+    await proxy.close();
+    await rm(root, { recursive: true, force: true });
   }
 });
