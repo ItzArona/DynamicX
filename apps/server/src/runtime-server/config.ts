@@ -6,10 +6,137 @@ import { deepFreeze } from "../rehearsal/validation.js";
 import { isJava, targetInfo } from "../types.js";
 import type { RuntimeProfile } from "../rehearsal/types.js";
 import {
+  checkAborted,
   runtimeError,
   type InstalledRuntime,
   type RuntimeServerOptions,
 } from "./types.js";
+
+// Only these root entries are disposable, never executable installation inputs.
+// Keep libraries (including loader-generated jars), mods, config, defaultconfigs,
+// scripts and datapacks: a generated file can still determine server behavior.
+// Original worlds, caches, diagnostics and ownership state are not copied or hashed.
+export const runtimeExcludedRootEntries = Object.freeze([
+  "world",
+  "worlds",
+  "world_nether",
+  "world_the_end",
+  "logs",
+  "crash-reports",
+  "crashdumps",
+  "backups",
+  "cache",
+  "caches",
+  ".cache",
+  "debug",
+  ".git",
+  ".dynamicx-rehearsal-owned.json",
+  ".dynamicx-runtime-owner.json",
+]);
+
+export async function runtimeContentSnapshot(
+  root: string,
+  excludedRootEntries: readonly string[] = runtimeExcludedRootEntries,
+  signal?: AbortSignal
+): Promise<{
+  artifacts: InstalledRuntime["artifacts"];
+  directories: string[];
+}> {
+  const excluded = new Set(
+    excludedRootEntries.map((name) => name.toLowerCase())
+  );
+  const artifacts: InstalledRuntime["artifacts"] = [],
+    directories: string[] = [];
+  const budget = { entries: 0, bytes: 0 };
+  async function visit(
+    path: string,
+    name: string,
+    depth: number
+  ): Promise<void> {
+    if (signal) checkAborted(signal);
+    if (++budget.entries > 150000 || depth > 40)
+      throw runtimeError(
+        "RUNTIME_COPY_LIMIT",
+        "Installation exceeds inventory budget"
+      );
+    const info = await lstat(path);
+    if (info.isSymbolicLink() || (!info.isDirectory() && !info.isFile()))
+      throw runtimeError(
+        "UNSAFE_RUNTIME_PATH",
+        "Runtime distribution contains a link or non-regular entry"
+      );
+    // Even an excluded root entry cannot be a link/reparse point.
+    if (depth === 1 && excluded.has(name.toLowerCase())) return;
+    if (info.isDirectory()) {
+      if (name) directories.push(name);
+      for (const entry of (await readdir(path)).sort())
+        await visit(
+          join(path, entry),
+          name ? `${name}/${entry}` : entry,
+          depth + 1
+        );
+    } else {
+      budget.bytes += info.size;
+      if (budget.bytes > 8 * 1024 ** 3)
+        throw runtimeError(
+          "RUNTIME_COPY_LIMIT",
+          "Installation exceeds inventory byte budget"
+        );
+      const sha256 = await fileDigest(path);
+      const after = await lstat(path);
+      if (
+        !after.isFile() ||
+        after.isSymbolicLink() ||
+        info.dev !== after.dev ||
+        info.ino !== after.ino ||
+        info.size !== after.size ||
+        info.mtimeMs !== after.mtimeMs ||
+        info.ctimeMs !== after.ctimeMs
+      )
+        throw runtimeError(
+          "RUNTIME_CHANGED",
+          `Runtime changed during inventory: ${name}`
+        );
+      artifacts.push({ path: name, sha256 });
+    }
+  }
+  await visit(root, "", 0);
+  artifacts.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  directories.sort();
+  return { artifacts, directories };
+}
+
+export async function verifyRuntimeContent(
+  installed: InstalledRuntime,
+  root: string,
+  signal: AbortSignal
+): Promise<void> {
+  if (!installed.content) return;
+  let actual: Awaited<ReturnType<typeof runtimeContentSnapshot>>;
+  try {
+    actual = await runtimeContentSnapshot(
+      root,
+      installed.content.excludedRootEntries,
+      signal
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      throw runtimeError(
+        "RUNTIME_CHANGED",
+        "Runtime content disappeared during preparation"
+      );
+    throw error;
+  }
+  if (
+    JSON.stringify(actual.artifacts) !== JSON.stringify(installed.artifacts) ||
+    JSON.stringify(actual.directories) !==
+      JSON.stringify(installed.content.directories)
+  )
+    throw runtimeError(
+      "RUNTIME_CHANGED",
+      "Runtime content changed, was added, or is missing since discovery"
+    );
+}
 
 export async function fileDigest(path: string): Promise<string> {
   const hash = createHash("sha256");
@@ -81,13 +208,14 @@ async function resolveJavaCommand(
   );
 }
 async function installed(source: string): Promise<InstalledRuntime> {
-  source = await realpath(resolve(source));
+  source = resolve(source);
   const info = await lstat(source);
   if (!info.isDirectory() || info.isSymbolicLink())
     throw runtimeError(
       "UNSAFE_RUNTIME_PATH",
-      "Runtime source must be a directory"
+      "Runtime source must be a real directory, not a link"
     );
+  source = await realpath(source);
   let meta: Record<string, any> | undefined;
   for (const name of [
     "dynamicx-runtime.json",
@@ -183,6 +311,8 @@ async function installed(source: string): Promise<InstalledRuntime> {
   const runtimeSha = await fileDigest(command);
   const artifacts: { path: string; sha256: string }[] = [];
   let observerSha = runtimeSha,
+    identitySha = runtimeSha,
+    content: InstalledRuntime["content"],
     loader: RuntimeProfile["loader"] = null;
   if (commandRelative)
     artifacts.push({ path: relative(source, command), sha256: runtimeSha });
@@ -230,17 +360,77 @@ async function installed(source: string): Promise<InstalledRuntime> {
       const sha256 = await fileDigest(path);
       artifacts.push({ path: relative(source, path), sha256 });
     }
+    const excludedRootEntries = [...runtimeExcludedRootEntries];
+    // server.properties is retained as an input identity, then replaced in the owned
+    // copy. Its custom level-name directory is original world data, not a runtime.
+    try {
+      const properties = join(source, "server.properties");
+      await regularFile(properties);
+      const level = /^\s*level-name\s*[=:]\s*(.*?)\s*$/m.exec(
+        await readFile(properties, "utf8")
+      )?.[1];
+      if (level && !/[\\/\0:]/.test(level) && level !== "." && level !== "..")
+        excludedRootEntries.push(level.toLowerCase());
+      else if (level)
+        throw runtimeError(
+          "UNSAFE_RUNTIME_PATH",
+          "Custom level-name must be a root world directory"
+        );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const snapshot = await runtimeContentSnapshot(source, excludedRootEntries);
+    for (const required of artifacts)
+      if (
+        !snapshot.artifacts.some(
+          (file) =>
+            file.path === required.path.split(sep).join("/") &&
+            file.sha256 === required.sha256
+        )
+      )
+        throw runtimeError(
+          "RUNTIME_CHANGED",
+          `Required launch input is excluded or changed: ${required.path}`
+        );
+    artifacts.splice(0, artifacts.length, ...snapshot.artifacts);
+    content = { directories: snapshot.directories, excludedRootEntries };
+    // This is a copied-installation identity, not a full JRE or hermetic dependency
+    // identity. External JRE libraries/environment/network resources are out of scope.
+    // Hash paths as well as bytes so additions, removals and renames change identity.
+    const distributionSha = createHash("sha256")
+      .update(
+        JSON.stringify({
+          scope: "copied-installation-tree-v1",
+          ...snapshot,
+          excludedRootEntries,
+        })
+      )
+      .digest("hex");
+    identitySha = createHash("sha256")
+      .update(
+        JSON.stringify({
+          scope: "java-launcher-and-installation-v1",
+          javaExecutableSha256: runtimeSha,
+          command: commandRelative
+            ? relative(source, command).split(sep).join("/")
+            : "external-java",
+          args,
+          distributionSha,
+        })
+      )
+      .digest("hex");
     observerSha = createHash("sha256")
-      .update(JSON.stringify(artifacts))
+      .update("DynamicX Java RCON command observations v1")
       .digest("hex");
     loader = {
       name: target.loader,
       version: String(meta.loaderVersion ?? "installed"),
-      sha256: observerSha,
+      // Loader identity covers its entire retained distribution, not just @argfiles.
+      sha256: distributionSha,
     };
   }
   const profile: RuntimeProfile = deepFreeze({
-    id: `${kind}-${version}-${runtimeSha.slice(0, 12)}-${observerSha.slice(
+    id: `${kind}-${version}-${identitySha.slice(0, 12)}-${observerSha.slice(
       0,
       12
     )}`,
@@ -249,10 +439,10 @@ async function installed(source: string): Promise<InstalledRuntime> {
     digestScope: "installed-artifacts",
     runtime: {
       name: java
-        ? "Minecraft Java dedicated server"
+        ? "Java launcher + copied installation tree (not full JRE)"
         : "Bedrock Dedicated Server",
       version,
-      sha256: runtimeSha,
+      sha256: identitySha,
     },
     loader,
     observer: {
@@ -275,9 +465,11 @@ async function installed(source: string): Promise<InstalledRuntime> {
     source,
     command: commandRelative ? relative(source, command) : command,
     commandRelative,
+    commandSha256: runtimeSha,
     args: [...args],
     profile,
     artifacts,
+    content,
   };
 }
 

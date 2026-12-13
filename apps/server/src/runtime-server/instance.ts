@@ -16,7 +16,11 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { unzipSync } from "fflate";
-import { fileDigest } from "./config.js";
+import {
+  fileDigest,
+  runtimeExcludedRootEntries,
+  verifyRuntimeContent,
+} from "./config.js";
 import { RuntimeIpc } from "./ipc.js";
 import { StringDecoder } from "node:string_decoder";
 import { disableBedrockUploads, redactRuntimeText } from "./privacy.js";
@@ -30,16 +34,7 @@ import {
 } from "./types.js";
 
 const markerName = ".dynamicx-rehearsal-owned.json";
-const skipped = new Set([
-  "worlds",
-  "world",
-  "logs",
-  "crashdumps",
-  "backups",
-  ".git",
-  markerName,
-  ".dynamicx-runtime-owner.json",
-]);
+const skipped = new Set(runtimeExcludedRootEntries);
 export async function availablePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
@@ -51,46 +46,83 @@ export async function availablePort(): Promise<number> {
   });
 }
 async function copyDistribution(
-  source: string,
+  installed: InstalledRuntime,
   dest: string,
   signal: AbortSignal
 ): Promise<void> {
-  const budget = { files: 0, bytes: 0 };
-  async function copy(from: string, to: string, depth: number): Promise<void> {
+  const budget = { entries: 0, bytes: 0 };
+  const excluded = new Set(installed.content?.excludedRootEntries ?? skipped);
+  const expected = installed.content
+    ? new Map(installed.artifacts.map((file) => [file.path, file.sha256]))
+    : undefined;
+  async function copy(
+    from: string,
+    to: string,
+    name: string,
+    depth: number
+  ): Promise<void> {
     checkAborted(signal);
-    if (depth > 40)
+    if (++budget.entries > 150000 || depth > 40)
       throw runtimeError(
         "RUNTIME_COPY_LIMIT",
-        "Installation nesting is too deep"
+        "Installation exceeds isolated-copy entry budget"
       );
     const info = await lstat(from);
-    if (info.isSymbolicLink())
+    if (info.isSymbolicLink() || (!info.isDirectory() && !info.isFile()))
       throw runtimeError(
         "UNSAFE_RUNTIME_PATH",
-        "Runtime distribution contains a symbolic link/reparse point"
+        "Runtime distribution contains a link or non-regular entry"
       );
+    if (depth === 1 && excluded.has(name.toLowerCase())) return;
     if (info.isDirectory()) {
       await mkdir(to, { recursive: true });
-      for (const entry of await readdir(from)) {
-        if (depth === 0 && skipped.has(entry.toLowerCase())) continue;
-        await copy(join(from, entry), join(to, entry), depth + 1);
-      }
-    } else if (info.isFile()) {
-      budget.files++;
+      for (const entry of (await readdir(from)).sort())
+        await copy(
+          join(from, entry),
+          join(to, entry),
+          name ? `${name}/${entry}` : entry,
+          depth + 1
+        );
+    } else {
       budget.bytes += info.size;
-      if (budget.files > 150000 || budget.bytes > 8 * 1024 ** 3)
+      if (budget.bytes > 8 * 1024 ** 3)
         throw runtimeError(
           "RUNTIME_COPY_LIMIT",
-          "Installation exceeds isolated-copy budget"
+          "Installation exceeds isolated-copy byte budget"
+        );
+      if (expected && !expected.has(name))
+        throw runtimeError(
+          "RUNTIME_CHANGED",
+          `Runtime content was added: ${name}`
         );
       await copyFile(from, to);
-    } else
-      throw runtimeError(
-        "UNSAFE_RUNTIME_PATH",
-        "Runtime distribution contains a non-regular file"
-      );
+      const after = await lstat(from);
+      if (
+        !after.isFile() ||
+        after.isSymbolicLink() ||
+        info.dev !== after.dev ||
+        info.ino !== after.ino ||
+        info.size !== after.size ||
+        info.mtimeMs !== after.mtimeMs ||
+        info.ctimeMs !== after.ctimeMs ||
+        (expected && (await fileDigest(to)) !== expected.get(name))
+      )
+        throw runtimeError(
+          "RUNTIME_CHANGED",
+          `Runtime changed during copy: ${name}`
+        );
+    }
   }
-  await copy(source, dest, 0);
+  try {
+    await copy(installed.source, dest, "", 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      throw runtimeError(
+        "RUNTIME_CHANGED",
+        "Runtime content disappeared during copying"
+      );
+    throw error;
+  }
 }
 async function extractWorld(
   root: string,
@@ -217,7 +249,12 @@ export class RuntimeInstance {
       { flag: "wx", mode: 0o600 }
     );
     try {
-      await copyDistribution(installed.source, root, signal);
+      // Check the complete source inventory before and after copying, as well as
+      // destination bytes. This detects added/missing content and copy-time edits.
+      await verifyRuntimeContent(installed, installed.source, signal);
+      await copyDistribution(installed, root, signal);
+      await verifyRuntimeContent(installed, installed.source, signal);
+      await verifyRuntimeContent(installed, root, signal);
       for (const artifact of installed.artifacts) {
         checkAborted(signal);
         if ((await fileDigest(join(root, artifact.path))) !== artifact.sha256)
@@ -228,8 +265,16 @@ export class RuntimeInstance {
       }
       if (
         !installed.commandRelative &&
+        (await lstat(installed.command)).isSymbolicLink()
+      )
+        throw runtimeError(
+          "UNSAFE_RUNTIME_PATH",
+          "External Java executable became a symbolic link"
+        );
+      if (
+        !installed.commandRelative &&
         (await fileDigest(installed.command)) !==
-          installed.profile.runtime.sha256
+          (installed.commandSha256 ?? installed.profile.runtime.sha256)
       )
         throw runtimeError(
           "RUNTIME_CHANGED",
