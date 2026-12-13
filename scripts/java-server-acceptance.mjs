@@ -195,13 +195,41 @@ async function ownership(runtime, run) {
   return { ...roots[0], pid };
 }
 
+async function runtimeTemporaryEntries(directory) {
+  const pending = [], jvmTemporaryArtifacts = [];
+  for (const name of await readdir(directory)) {
+    const path = join(directory, name), info = await lstat(path);
+    // A JVM using this dedicated TMP also creates perf-data and JNA cache directories.
+    // Never confuse these narrowly checked auxiliary files with an owned runtime instance.
+    if (!info.isSymbolicLink() && info.isDirectory() && /^(?:hsperfdata_[\w.-]+|jna-\d+)$/.test(name)) {
+      const files = [];
+      let auxiliary = true;
+      for (const child of await readdir(path)) {
+        const entry = await lstat(join(path, child));
+        const expectedName = name.startsWith('jna-') ? /^jna\d+\.dll(?:\.x)?$/.test(child) : /^\d+$/.test(child);
+        if (entry.isSymbolicLink() || !entry.isFile() || !expectedName) { auxiliary = false; break; }
+        files.push({ name: child, bytes: entry.size });
+      }
+      if (auxiliary) { jvmTemporaryArtifacts.push({ name, files }); continue; }
+    }
+    pending.push(name);
+  }
+  return { pending, jvmTemporaryArtifacts };
+}
+
 async function cleaned(paths, owner) {
   if (owner) assert(Number.isSafeInteger(owner.pid) && owner.pid > 0, 'cleanup requires an actually observed child PID');
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
-    const entries = await readdir(paths.runtime);
-    if (!entries.length && (!owner || !alive(owner.pid)))
-      return { pid: owner?.pid ?? null, childExited: owner ? !alive(owner.pid) : true, ownedDirectoriesRemoved: true };
+    const { pending, jvmTemporaryArtifacts } = await runtimeTemporaryEntries(paths.runtime);
+    const childExited = owner ? !alive(owner.pid) : true;
+    let observedDirectoryRemoved = true;
+    if (owner?.directory) {
+      try { await lstat(owner.directory); observedDirectoryRemoved = false; }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    if (!pending.length && childExited && observedDirectoryRemoved)
+      return { pid: owner?.pid ?? null, childExited, ownedDirectoriesRemoved: true, jvmTemporaryArtifacts };
     await delay(100);
   }
   throw new Error('Owned child exit and temporary-directory removal exceeded 20000ms');
@@ -440,8 +468,11 @@ export async function runJavaAcceptance() {
       process.env.DYNAMICX_RES_ROOT = join(scratch, 'res');
       try { results.push(await exercise(current, settings, directory, scratch)); }
       finally {
-        // Never delete a surviving owned runtime; preserve it for explicit investigation.
-        const pending = await readdir(join(scratch, 'runtime')).catch(() => []);
+        // Preserve any surviving runtime instance; only checked JVM auxiliary files may remain.
+        const { pending } = await runtimeTemporaryEntries(join(scratch, 'runtime')).catch(error => {
+          if (error.code === 'ENOENT') return { pending: [] };
+          throw error;
+        });
         if (!pending.length) await rm(scratch, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
       }
     }
