@@ -196,14 +196,15 @@ async function ownership(runtime, run) {
 }
 
 async function cleaned(paths, owner) {
-  await bounded(async () => {
-    while (true) {
-      const entries = await readdir(paths.runtime);
-      if (!entries.length && (!owner || !alive(owner.pid))) return;
-      await delay(100);
-    }
-  }, 20000, 'owned child exit and temporary-directory removal');
-  return { pid: owner?.pid ?? null, childExited: owner ? !alive(owner.pid) : true, ownedDirectoriesRemoved: true };
+  if (owner) assert(Number.isSafeInteger(owner.pid) && owner.pid > 0, 'cleanup requires an actually observed child PID');
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    const entries = await readdir(paths.runtime);
+    if (!entries.length && (!owner || !alive(owner.pid)))
+      return { pid: owner?.pid ?? null, childExited: owner ? !alive(owner.pid) : true, ownedDirectoriesRemoved: true };
+    await delay(100);
+  }
+  throw new Error('Owned child exit and temporary-directory removal exceeded 20000ms');
 }
 
 export async function seedJavaAcceptanceProject(api, client, output) {
@@ -211,14 +212,19 @@ export async function seedJavaAcceptanceProject(api, client, output) {
   const created = await api.call('project_create', { name: 'Real Java world import acceptance', version: '1.21.1' });
   const projectId = created.projectId;
   assert.equal(created.version, '1.21.1', 'never substitute another edition or version');
-  await api.call('block_batch', { projectId, blocks: [0, 1, 2].map(x => ({ pos: [x, 4, 0], name: 'minecraft:stone', states: {} })) });
-  // Exported worlds do not claim to restore pending scheduled block ticks. A physical
-  // redstone input below triggers this imported impulse NBT on a real natural tick.
+  await api.call('block_batch', { projectId, blocks: [0, 1, 2, 9].map(x => ({ pos: [x, 4, 0], name: 'minecraft:stone', states: {} })) });
+  // Keep the repeating block away from both the impulse redstone and any powered solid block.
+  // It must start naturally from its exported initial scheduled tick, without RCON activation.
   await api.call('command_set', { projectId, pos: [3, 4, 0], mode: 'impulse', facing: 1,
     alwaysActive: false, tickDelay: 0, command: 'setblock 2 4 0 minecraft:gold_block' });
   const nbt = (await api.call('nbt_get', { projectId, pos: [3, 4, 0] })).nbt;
   assert.equal(nbt.id.value, 'minecraft:command_block');
   assert.equal(nbt.auto.value, 0);
+  await api.call('command_set', { projectId, pos: [10, 4, 0], mode: 'repeat', facing: 1,
+    alwaysActive: true, tickDelay: 0, command: 'setblock 9 4 0 minecraft:emerald_block' });
+  const repeat = (await api.call('nbt_get', { projectId, pos: [10, 4, 0] })).nbt;
+  assert.equal(repeat.auto.value, 1);
+  assert.equal(repeat.powered.value, 0);
   const structure = await api.call('export_structure', { projectId, includeAir: false });
   // An actual public import roundtrip exercises typed command-block NBT before world export.
   const imported = await api.call('project_create', { name: 'Real Java imported structure', version: '1.21.1' });
@@ -226,6 +232,10 @@ export async function seedJavaAcceptanceProject(api, client, output) {
   const restored = (await api.call('nbt_get', { projectId: imported.projectId, pos: [3, 4, 0] })).nbt;
   assert.equal(restored.Command.value, nbt.Command.value);
   assert.equal(restored.auto.value, 0);
+  const restoredRepeat = (await api.call('nbt_get', { projectId: imported.projectId, pos: [10, 4, 0] })).nbt;
+  assert.equal(restoredRepeat.Command.value, repeat.Command.value);
+  assert.equal(restoredRepeat.auto.value, 1);
+  assert.equal(restoredRepeat.powered.value, 0);
   assert.equal((await api.call('project_validate', { projectId: imported.projectId })).valid, true);
   const world = await api.call('export_world', { projectId: imported.projectId, spawn: [0, 6, 0] });
   const { unzipSync } = await import('fflate');
@@ -265,20 +275,29 @@ function verifySuccess(run, snapshot) {
     'setblock 1 4 0 minecraft:diamond_block',
     'execute if block 1 4 0 minecraft:diamond_block run time query gametime',
     'execute if block 2 4 0 minecraft:gold_block run time query gametime',
+    'execute if block 9 4 0 minecraft:emerald_block run time query gametime',
   ];
   assert.match(commandOutput(run, commands[0]), /Changed the block/i);
   for (const command of commands.slice(1)) assert.match(commandOutput(run, command), /time is \d+/i);
   assert.match(commandOutput(run, 'dynamicx_acceptance_invalid_command'), /Unknown or incomplete command|Incorrect argument/i);
   assert.match(commandOutput(run, 'data get block 3 4 0 Command'), /setblock 2 4 0 minecraft:gold_block/);
   assert.match(commandOutput(run, 'data get block 3 4 0 LastExecution'), /\d+L/);
+  assert.match(commandOutput(run, 'data get block 10 4 0 Command'), /setblock 9 4 0 minecraft:emerald_block/);
+  assert.match(commandOutput(run, 'data get block 10 4 0 LastExecution'), /\d+L/);
   const blocks = run.events.flatMap(event => event.payload.observations ?? []).flatMap(sample => sample.blocks ?? [sample]);
   const observedNbt = blocks.find(block => block.x === 3 && block.y === 4 && block.z === 0 && block.blockEntity?.nbtPresent);
   assert(observedNbt, 'actual command-block NBT observation must be present');
   assert.match(observedNbt.blockEntity.output, /Command:.*setblock 2 4 0 minecraft:gold_block/);
+  const observedRepeat = blocks.findLast(block => block.x === 10 && block.y === 4 && block.z === 0 && block.blockEntity?.nbtPresent);
+  assert(observedRepeat?.expectedStateMatches, 'real repeat block/state must be observed');
+  assert.match(observedRepeat.blockEntity.output, /Command:.*setblock 9 4 0 minecraft:emerald_block/);
+  assert.match(observedRepeat.blockEntity.output, /auto: 1b/);
+  assert.match(observedRepeat.blockEntity.output, /powered: 0b/);
+  assert.match(observedRepeat.blockEntity.output, /LastExecution: \d+L/);
   assert.equal(final.payload.cleanup.cleaned, true); assert.equal(final.payload.cleanup.exitCode, 0); assert.equal(final.payload.cleanup.forced, false);
   assert.equal(final.payload.isolation.networkSandbox, false); assert.equal(final.payload.isolation.hostSecuritySandbox, false);
   return { startTick: initial.payload.runtimeTick, endTick: final.payload.endTick, observedTicks: final.payload.observedTicks,
-    commandBlockNaturalExecution: true, failedCommandOutputRetained: true, cleanup: final.payload.cleanup, profile };
+    commandBlockNaturalExecution: true, autoRepeatNaturalExecution: true, failedCommandOutputRetained: true, cleanup: final.payload.cleanup, profile };
 }
 
 async function exercise(mode, settings, output, scratch) {
@@ -309,13 +328,16 @@ async function exercise(mode, settings, output, scratch) {
     const snapshot = await seedJavaAcceptanceProject(api, settings.client, output), projectId = snapshot.id;
     const editor = await api.call('project_create', { name: 'Independent concurrent editor', version: '1.21.1' });
     const start = Date.now();
-    const job = await api.call('dry_run', { projectId, expectedUpdatedAt: snapshot.updatedAt, wait: false, ticks: 40, observe: [[3, 4, 0]], commands: [
+    const job = await api.call('dry_run', { projectId, expectedUpdatedAt: snapshot.updatedAt, wait: false, ticks: 40, observe: [[3, 4, 0], [10, 4, 0]], commands: [
       { tick: 1, command: 'setblock 1 4 0 minecraft:diamond_block' },
       { tick: 2, command: 'setblock 4 4 0 minecraft:redstone_block' },
       { tick: 10, command: 'execute if block 1 4 0 minecraft:diamond_block run time query gametime' },
       { tick: 20, command: 'execute if block 2 4 0 minecraft:gold_block run time query gametime' },
+      { tick: 21, command: 'execute if block 9 4 0 minecraft:emerald_block run time query gametime' },
       { tick: 25, command: 'data get block 3 4 0 Command' },
+      { tick: 26, command: 'data get block 10 4 0 Command' },
       { tick: 30, command: 'data get block 3 4 0 LastExecution' },
+      { tick: 31, command: 'data get block 10 4 0 LastExecution' },
       { tick: 35, command: 'dynamicx_acceptance_invalid_command' },
     ] });
     runs.push({ projectId, runId: job.runId });
