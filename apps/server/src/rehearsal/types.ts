@@ -144,6 +144,8 @@ export interface RehearsalRunner {
 export interface RehearsalLimits {
   maxInputBytes: number;
   maxCandidateOperations: number;
+  // Concurrent admitted tasks (including unsettled terminal runners), also the
+  // idle terminal-object cache bound. Persisted history is never deleted by this.
   maxRuns: number;
   maxQueuedRuns: number;
   maxEvents: number;
