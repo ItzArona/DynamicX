@@ -1,4 +1,5 @@
 import type { Project } from "../types.js";
+import type { PluginFile } from "./plugins.js";
 import type {
   JsonObject,
   RehearsalRunner,
@@ -28,6 +29,7 @@ export interface InstalledRuntime {
   commandSha256?: string;
   profile: RuntimeProfile;
   artifacts: { path: string; sha256: string }[];
+  pluginFiles?: PluginFile[];
   content?: {
     directories: string[];
     excludedRootEntries: readonly string[];

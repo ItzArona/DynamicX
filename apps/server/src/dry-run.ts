@@ -2,6 +2,7 @@ import type { Project, Vec3 } from "./types.js";
 import { RehearsalManager } from "./rehearsal/manager.js";
 import type { JsonObject, ProtocolEvent } from "./rehearsal/types.js";
 import { runtimeError } from "./runtime-server/types.js";
+import { pluginProfile } from "./runtime-server/plugins.js";
 
 export interface DryRunArguments {
   ticks: number;
@@ -9,6 +10,7 @@ export interface DryRunArguments {
   commands?: { tick: number; command: string }[];
   observe?: Vec3[];
   profileId?: string;
+  requirePlugin?: boolean;
   expectedUpdatedAt?: string;
   timeoutMs?: number;
   includeEntities?: boolean;
@@ -29,12 +31,20 @@ export async function dryRun(
       "PROJECT_REVISION_CHANGED",
       "Refresh the project revision before rehearsal"
     );
-  const profile = manager.profiles.find(
+  const candidates = manager.profiles.filter(
     (profile) =>
       profile.kind !== "mock" &&
       profile.gameVersion === project.version &&
       (!args.profileId || args.profileId === profile.id)
   );
+  const profile = args.requirePlugin
+    ? candidates.find(pluginProfile)
+    : candidates[0];
+  if (!profile && candidates.length && args.requirePlugin)
+    throw runtimeError(
+      "RUNTIME_PLUGIN_REQUIRED",
+      `Install a matching DynamicX rehearsal plugin for ${project.version}; plain RCON cannot be used for playback.`
+    );
   if (!profile)
     throw runtimeError(
       "RUNTIME_UNAVAILABLE",
@@ -50,6 +60,7 @@ export async function dryRun(
     ...(args.observe ? { observe: args.observe } : {}),
     timeoutMs: args.timeoutMs ?? 180000,
     includeEntities: args.includeEntities ?? false,
+    ...(args.requirePlugin ? { requirePlugin: true } : {}),
   };
   const run = await manager.start({
     profileId: profile.id,

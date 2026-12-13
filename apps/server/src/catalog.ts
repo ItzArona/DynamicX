@@ -566,9 +566,67 @@ export const catalog: ToolInfo[] = [
       facing: z.number().int().min(0).max(5).default(5),
     }
   ),
-  p('dry_run','Simulation','Execute a captured project revision in an owned temporary copy of an installed exact-version dedicated server. Bedrock authenticated native IPC observes requested blocks and command results; Java RCON retains actual commands and game-time evidence. Natural ticks, no mock, deterministic stepping or full-event certification. wait=false returns a persisted job. Original servers are never started. Entity inclusion/commands require conversational authorization.',{ticks:z.number().int().min(1).max(1200).default(40),inputs:z.array(z.object({pos,powered:z.boolean(),tick:z.number().int().min(0).max(1199).default(0)}).strict()).max(256).default([]),commands:z.array(z.object({tick:z.number().int().min(0).max(1199).default(0),command:z.string().min(1).max(32767).regex(/^[^\r\n\0]+$/)}).strict()).max(256).default([]),observe:z.array(pos).max(64).optional(),profileId:z.string().min(1).max(160).optional(),expectedUpdatedAt:z.string().optional(),timeoutMs:z.number().int().min(1000).max(300000).default(180000),includeEntities:z.boolean().default(false),wait:z.boolean().default(true)},true),
-  p('dry_run_inspect','Simulation','Read a project-scoped persisted runtime job, actual observations and bounded logs. Runs remain inspectable across restarts. No replay or complete game-event coverage is implied.',{runId:z.string().uuid(),afterSequence:z.number().int().min(0).default(0),limit:z.number().int().min(1).max(100).default(100),logOffset:z.number().int().min(0).default(0)},true),
-  p('dry_run_cancel','Simulation','Cancel a project-scoped runtime job and stop only its owned isolated server. Saved projects and original servers are untouched.',{runId:z.string().uuid()}),
+  p(
+    "dry_run",
+    "Simulation",
+    "Execute a captured project revision in an owned temporary copy of an installed exact-version dedicated server. requirePlugin=true requires a live Bedrock native IPC or Java server mod handshake and observations; otherwise Java may use RCON-only assertions. Natural ticks, no mock, deterministic stepping or full-event certification. wait=false returns a persisted job. Original servers are never started. Entity inclusion/commands require conversational authorization.",
+    {
+      ticks: z.number().int().min(1).max(1200).default(40),
+      inputs: z
+        .array(
+          z
+            .object({
+              pos,
+              powered: z.boolean(),
+              tick: z.number().int().min(0).max(1199).default(0),
+            })
+            .strict()
+        )
+        .max(256)
+        .default([]),
+      commands: z
+        .array(
+          z
+            .object({
+              tick: z.number().int().min(0).max(1199).default(0),
+              command: z
+                .string()
+                .min(1)
+                .max(32767)
+                .regex(/^[^\r\n\0]+$/),
+            })
+            .strict()
+        )
+        .max(256)
+        .default([]),
+      observe: z.array(pos).max(64).optional(),
+      profileId: z.string().min(1).max(160).optional(),
+      requirePlugin: z.boolean().optional(),
+      expectedUpdatedAt: z.string().optional(),
+      timeoutMs: z.number().int().min(1000).max(300000).default(180000),
+      includeEntities: z.boolean().default(false),
+      wait: z.boolean().default(true),
+    },
+    true
+  ),
+  p(
+    "dry_run_inspect",
+    "Simulation",
+    "Read a project-scoped persisted runtime job, actual observations and bounded logs. Runs remain inspectable across restarts. No replay or complete game-event coverage is implied.",
+    {
+      runId: z.string().uuid(),
+      afterSequence: z.number().int().min(0).default(0),
+      limit: z.number().int().min(1).max(100).default(100),
+      logOffset: z.number().int().min(0).default(0),
+    },
+    true
+  ),
+  p(
+    "dry_run_cancel",
+    "Simulation",
+    "Cancel a project-scoped runtime job and stop only its owned isolated server. Saved projects and original servers are untouched.",
+    { runId: z.string().uuid() }
+  ),
   p(
     "export_structure",
     "Export",
@@ -660,5 +718,6 @@ export const catalog: ToolInfo[] = [
     true
   ),
 ];
-if (new Set(catalog.map(tool => tool.name)).size !== catalog.length) throw new Error('Duplicate tool names');
+if (new Set(catalog.map((tool) => tool.name)).size !== catalog.length)
+  throw new Error("Duplicate tool names");
 export const toolsByName = new Map(catalog.map((t) => [t.name, t]));

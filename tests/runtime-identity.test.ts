@@ -23,7 +23,11 @@ async function fixture(t: TestContext) {
       commandRelative: true,
       args: [],
       artifacts: [],
-      profile: { kind: "bedrock-ll", gameVersion: "1.26.60.6" },
+      profile: {
+        kind: "bedrock-ll",
+        gameVersion: "1.26.60.6",
+        loader: { version: "26.60.13" },
+      },
     } as InstalledRuntime,
     "synthetic-handshake-contract",
     { bytes: zipSync({ "level.dat": Buffer.from("inert world fixture") }) },
@@ -36,21 +40,32 @@ async function fixture(t: TestContext) {
     stdin: new PassThrough(),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
-    kill() { throw new Error("Synthetic child must never kill a process"); },
+    kill() {
+      throw new Error("Synthetic child must never kill a process");
+    },
   });
   child.stdin.on("data", (chunk: Buffer) => {
     if (chunk.toString().trim() === "stop")
       queueMicrotask(() => child.emit("close", 0, null));
   });
-  t.mock.method(childProcess, "spawn", (_command: unknown, _args: unknown, options: any) => {
-    assert.equal(options.cwd, instance.root);
-    assert.equal(options.env.DYNAMICX_REHEARSAL_SESSION_ID, instance.sessionId);
-    assert.equal(options.env.DYNAMICX_REHEARSAL_OWNED_ROOT, instance.root);
-    assert.equal(options.env.DYNAMICX_REHEARSAL_LOOPBACK_ONLY, "1");
-    assert.equal(options.shell, false);
-    queueMicrotask(() => child.stdout.write("Version: 1.26.60.6\nServer started\n"));
-    return child as any;
-  });
+  t.mock.method(
+    childProcess,
+    "spawn",
+    (_command: unknown, _args: unknown, options: any) => {
+      assert.equal(options.cwd, instance.root);
+      assert.equal(
+        options.env.DYNAMICX_REHEARSAL_SESSION_ID,
+        instance.sessionId
+      );
+      assert.equal(options.env.DYNAMICX_REHEARSAL_OWNED_ROOT, instance.root);
+      assert.equal(options.env.DYNAMICX_REHEARSAL_LOOPBACK_ONLY, "1");
+      assert.equal(options.shell, false);
+      queueMicrotask(() =>
+        child.stdout.write("Version: 1.26.60.6\nServer started\n")
+      );
+      return child as any;
+    }
+  );
   syncBuiltinESMExports();
   let closed = 0;
   const hello: Record<string, any> = {
@@ -62,7 +77,14 @@ async function fixture(t: TestContext) {
     pluginName: "DynamicXBedrockRehearsal",
     pluginVersion: "0.2.0",
     sessionId: instance.sessionId,
-    capabilities: { loopbackGuard: true, executeCommand: true, runScenario: true },
+    processId: child.pid,
+    capabilities: {
+      loopbackGuard: true,
+      executeCommand: true,
+      runScenario: true,
+      tickObservation: true,
+      blockObservation: true,
+    },
   };
   const ipc = {
     async request(op: string, fields: Record<string, unknown>) {
@@ -70,15 +92,18 @@ async function fixture(t: TestContext) {
       assert.equal(fields.token, instance.token);
       return hello;
     },
-    close() { closed++; },
+    close() {
+      closed++;
+    },
   };
   t.mock.method(RuntimeIpc, "connect", async (port: number) => {
     assert.equal(port, instance.ipcPort);
     return ipc as unknown as RuntimeIpc;
   });
   t.after(async () => {
-    try { await instance.stop(); }
-    finally {
+    try {
+      await instance.stop();
+    } finally {
       t.mock.restoreAll();
       syncBuiltinESMExports();
       await rm(source, { recursive: true, force: true, maxRetries: 3 });
@@ -96,15 +121,67 @@ test("identity contract only: current observer handshake binds the owned session
 });
 
 const invalid = [
-  ["legacy 0.1 observer without sessionId", (hello: Record<string, any>) => {
-    hello.pluginVersion = "0.1.0";
-    delete hello.sessionId;
-  }],
-  ["different owned session", (hello: Record<string, any>) => { hello.sessionId = "f".repeat(48); }],
-  ["wrong protocol", (hello: Record<string, any>) => { hello.protocolVersion = 2; }],
-  ["wrong installed BDS version", (hello: Record<string, any>) => { hello.bdsVersion = "1.26.62.1"; }],
-  ["different observer", (hello: Record<string, any>) => { hello.pluginName = "OtherObserver"; }],
-  ["inactive loopback guard", (hello: Record<string, any>) => { hello.capabilities.loopbackGuard = false; }],
+  [
+    "legacy 0.1 observer without sessionId",
+    (hello: Record<string, any>) => {
+      hello.pluginVersion = "0.1.0";
+      delete hello.sessionId;
+    },
+  ],
+  [
+    "different owned session",
+    (hello: Record<string, any>) => {
+      hello.sessionId = "f".repeat(48);
+    },
+  ],
+  [
+    "wrong protocol",
+    (hello: Record<string, any>) => {
+      hello.protocolVersion = 2;
+    },
+  ],
+  [
+    "wrong installed BDS version",
+    (hello: Record<string, any>) => {
+      hello.bdsVersion = "1.26.62.1";
+    },
+  ],
+  [
+    "different observer",
+    (hello: Record<string, any>) => {
+      hello.pluginName = "OtherObserver";
+    },
+  ],
+  [
+    "inactive loopback guard",
+    (hello: Record<string, any>) => {
+      hello.capabilities.loopbackGuard = false;
+    },
+  ],
+  [
+    "wrong server pid",
+    (hello: Record<string, any>) => {
+      hello.processId++;
+    },
+  ],
+  [
+    "wrong loader",
+    (hello: Record<string, any>) => {
+      hello.loaderVersion = "26.60.12";
+    },
+  ],
+  [
+    "old plugin",
+    (hello: Record<string, any>) => {
+      hello.pluginVersion = "0.1.0";
+    },
+  ],
+  [
+    "no block observations",
+    (hello: Record<string, any>) => {
+      delete hello.capabilities.blockObservation;
+    },
+  ],
 ] as const;
 
 for (const [name, mutate] of invalid) {
@@ -116,6 +193,10 @@ for (const [name, mutate] of invalid) {
     });
     assert.equal(f.instance.handshake, undefined);
     assert.equal(f.instance.ipc, undefined);
-    assert.equal(f.closed(), 1, "Failed identity must close the authenticated connection.");
+    assert.equal(
+      f.closed(),
+      1,
+      "Failed identity must close the authenticated connection."
+    );
   });
 }

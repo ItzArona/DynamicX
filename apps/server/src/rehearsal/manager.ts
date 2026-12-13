@@ -18,6 +18,7 @@ import {
 } from "./validation.js";
 import { createRuntimeBackend } from "../runtime-server/index.js";
 import { validateRuntimeProfile } from "./profiles.js";
+import { pluginProfile } from "../runtime-server/plugins.js";
 import type {
   FixedInput,
   ListOptions,
@@ -420,7 +421,12 @@ export class RehearsalManager {
     if (
       !exactKeys(completeness, ["status", "scope", "reasons"]) ||
       !["pending", "complete", "incomplete"].includes(completeness.status) ||
-      completeness.scope !== this.profileScope(summary.engineProvenance) ||
+      // Early Java plugin runs used the narrower RCON scope. Keep those records readable.
+      (completeness.scope !== this.profileScope(summary.engineProvenance) &&
+        !(
+          summary.engineProvenance.kind === "java" &&
+          completeness.scope === "runtime-command-observations"
+        )) ||
       !Array.isArray(completeness.reasons) ||
       completeness.reasons.length > 32 ||
       completeness.reasons.some(
@@ -471,9 +477,8 @@ export class RehearsalManager {
   private profileScope(
     profile: import("./types.js").RuntimeProfile
   ): RunSummary["observationCompleteness"]["scope"] {
-    return profile.kind === "mock"
-      ? "mock-metadata"
-      : profile.kind === "java"
+    if (profile.kind === "mock") return "mock-metadata";
+    return profile.kind === "java" && !pluginProfile(profile)
       ? "runtime-command-observations"
       : "runtime-command-and-block-observations";
   }
@@ -904,10 +909,11 @@ export class RehearsalManager {
           return;
         }
         run.recorder!.finish();
-        if (run.summary.engineProvenance.kind !== "mock")
+        const engine = run.summary.engineProvenance;
+        if (engine.kind !== "mock")
           this.incomplete(
             run.summary,
-            run.summary.engineProvenance.kind === "java"
+            engine.kind === "java" && !pluginProfile(engine)
               ? "java-rcon-expected-state-and-block-entity-only"
               : "requested-blocks-and-command-results-only"
           );

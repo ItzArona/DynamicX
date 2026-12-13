@@ -289,6 +289,7 @@ function verifySuccess(run, snapshot) {
   assert.equal(run.executionStatus, 'completed', JSON.stringify(run.error));
   assert.equal(run.fidelity, 'runtime'); assert.equal(run.authoritative, false); assert.equal(run.simulatedTicks, 0);
   assert.equal(run.sourceRevision, snapshot.updatedAt); assert.equal(run.verdict, 'inconclusive');
+  assert.equal(run.observationCompleteness.scope, 'runtime-command-and-block-observations');
   const profile = run.engineProvenance;
   assert.equal(profile.kind, 'java'); assert.equal(profile.gameVersion, '1.21.1');
   assert.equal(profile.loader.name.toLowerCase(), 'neoforge');
@@ -296,7 +297,16 @@ function verifySuccess(run, snapshot) {
   const initial = run.events.find(event => event.phase === 'initial' && event.payload.runtimeTick !== undefined);
   const final = run.events.find(event => event.phase === 'final' && event.payload.endTick !== undefined);
   assert(initial && final, 'initial and terminal game-time evidence must both exist');
-  assert.match(initial.payload.tickEvidence, /time is \d+/i);
+  assert.equal(initial.payload.source, 'java-plugin');
+  assert.equal(final.payload.source, 'java-plugin');
+  const hello = initial.payload.handshake;
+  assert.equal(hello.pluginName, 'DynamicXJavaRehearsal');
+  assert.equal(hello.pluginName, profile.observer.name);
+  assert.equal(hello.pluginVersion, profile.observer.version);
+  assert.equal(hello.processId, final.payload.cleanup.pid);
+  assert.equal(hello.loaderVersion, profile.loader.version);
+  assert.equal(hello.capabilities.blockObservation, true);
+  assert.deepEqual(initial.payload.tickEvidence, { op: 'tick', tick: initial.payload.runtimeTick });
   assert(final.payload.endTick > initial.payload.runtimeTick && final.payload.observedTicks >= 40, 'actual game time must increase by requested natural ticks');
   assert.equal(final.payload.startTick, initial.payload.runtimeTick);
   const commands = [
@@ -317,11 +327,18 @@ function verifySuccess(run, snapshot) {
   assert(observedNbt, 'actual command-block NBT observation must be present');
   assert.match(observedNbt.blockEntity.output, /Command:.*setblock 2 4 0 minecraft:gold_block/);
   const observedRepeat = blocks.findLast(block => block.x === 10 && block.y === 4 && block.z === 0 && block.blockEntity?.nbtPresent);
-  assert(observedRepeat?.expectedStateMatches, 'real repeat block/state must be observed');
+  assert.equal(observedRepeat?.typeName, 'minecraft:repeating_command_block');
+  assert.equal(observedRepeat.status, 'observed');
+  assert.ok(observedRepeat.states.facing);
+  for (const [x, name] of [[1, 'diamond_block'], [2, 'gold_block'], [9, 'emerald_block']]) {
+    const sample = blocks.findLast(block => block.x === x && block.y === 4 && block.z === 0);
+    assert.equal(sample?.typeName, 'minecraft:' + name);
+    assert.ok(sample.tick >= final.payload.startTick + 40);
+  }
   assert.match(observedRepeat.blockEntity.output, /Command:.*setblock 9 4 0 minecraft:emerald_block/);
-  assert.match(observedRepeat.blockEntity.output, /auto: 1b/);
-  assert.match(observedRepeat.blockEntity.output, /powered: 0b/);
-  assert.match(observedRepeat.blockEntity.output, /LastExecution: \d+L/);
+  assert.match(observedRepeat.blockEntity.output, /auto:\s*1b/);
+  assert.match(observedRepeat.blockEntity.output, /powered:\s*0b/);
+  assert.match(observedRepeat.blockEntity.output, /LastExecution:\s*\d+L/);
   assert.equal(final.payload.cleanup.cleaned, true); assert.equal(final.payload.cleanup.exitCode, 0); assert.equal(final.payload.cleanup.forced, false);
   assert.equal(final.payload.isolation.networkSandbox, false); assert.equal(final.payload.isolation.hostSecuritySandbox, false);
   return { startTick: initial.payload.runtimeTick, endTick: final.payload.endTick, observedTicks: final.payload.observedTicks,
@@ -356,7 +373,7 @@ async function exercise(mode, settings, output, scratch) {
     const snapshot = await seedJavaAcceptanceProject(api, settings.client, output), projectId = snapshot.id;
     const editor = await api.call('project_create', { name: 'Independent concurrent editor', version: '1.21.1' });
     const start = Date.now();
-    const job = await api.call('dry_run', { projectId, expectedUpdatedAt: snapshot.updatedAt, wait: false, ticks: 40, observe: [[3, 4, 0], [10, 4, 0]], commands: [
+    const job = await api.call('dry_run', { projectId, expectedUpdatedAt: snapshot.updatedAt, wait: false, requirePlugin: true, ticks: 40, observe: [[3, 4, 0], [10, 4, 0], [1, 4, 0], [2, 4, 0], [9, 4, 0]], commands: [
       { tick: 1, command: 'setblock 1 4 0 minecraft:diamond_block' },
       { tick: 2, command: 'setblock 4 4 0 minecraft:redstone_block' },
       { tick: 10, command: 'execute if block 1 4 0 minecraft:diamond_block run time query gametime' },
@@ -384,7 +401,7 @@ async function exercise(mode, settings, output, scratch) {
     assert.deepEqual(await api.call('project_open', { projectId }), snapshot, 'dry_run must not commit its exported or executed project');
 
     // A real server-side stop creates a failed execution, not just an invalid-input rejection.
-    const failed = await api.call('dry_run', { projectId, expectedUpdatedAt: snapshot.updatedAt, wait: false, ticks: 1200,
+    const failed = await api.call('dry_run', { projectId, expectedUpdatedAt: snapshot.updatedAt, wait: false, requirePlugin: true, ticks: 1200,
       observe: [], commands: [{ tick: 1, command: 'stop' }] });
     runs.push({ projectId, runId: failed.runId });
     await poll(api, projectId, failed.runId, run => terminal.has(run.executionStatus));
@@ -396,7 +413,7 @@ async function exercise(mode, settings, output, scratch) {
     const failedPid = Number(/Owned server ready; pid=(\d+);/.exec(failure.logs.entries.map(entry => entry.text).join('\n'))[1]);
     evidence.failure = { runId: failed.runId, error: failure.error, cleanup: await cleaned(paths, { pid: failedPid }) };
 
-    const cancelled = await api.call('dry_run', { projectId, expectedUpdatedAt: snapshot.updatedAt, wait: false, ticks: 1200, observe: [], commands: [] });
+    const cancelled = await api.call('dry_run', { projectId, expectedUpdatedAt: snapshot.updatedAt, wait: false, requirePlugin: true, ticks: 1200, observe: [], commands: [] });
     runs.push({ projectId, runId: cancelled.runId });
     await poll(api, projectId, cancelled.runId, run => run.executionStatus === 'running' && run.events.some(event => event.phase === 'initial'));
     const active = await inspectAll(api, projectId, cancelled.runId), owner = await ownership(paths.runtime, active);

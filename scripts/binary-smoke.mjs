@@ -17,6 +17,7 @@ import { renamePortableDirectory, waitForProcessExit } from './binary-smoke-supp
 // Keep the child outside the checkout with only its executable and test resources.
 // Copying a worker, node_modules or WebUI alongside it would hide packaging regressions.
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const dist=resolve(root,process.env.DYNAMICX_DIST_DIR||'dist');
 const filename=process.platform==='win32'?'dynamicx.exe':'dynamicx';
 const sandbox=await realpath(await mkdtemp(join(tmpdir(),'dynamicx-binary-')));
 const before=join(sandbox,'portable before'),after=join(sandbox,'portable after'),cwd=join(sandbox,'unrelated-cwd');
@@ -62,13 +63,13 @@ async function files(directory){
 
 try{
   await mkdir(before);await mkdir(cwd);
-  await copyFile(join(root,'dist',filename),join(before,filename));await chmod(join(before,filename),0o755);
+  await copyFile(join(dist,filename),join(before,filename));await chmod(join(before,filename),0o755);
   const version=JSON.parse(await readFile(join(root,'package.json'),'utf8')).version;
   assert.equal(information(before,['--version']),`DynamicX ${version}`);
   assert.match(information(before,['--help']),/--stdio/);
   const notices=information(before,['--licenses']);
   assert.match(notices,/Copyright 2026 ItzArona/);assert.match(notices,/All rights reserved/i);
-  for(const path of ['LICENSE','THIRD-PARTY-NOTICES.txt'])assert(notices.includes((await readFile(join(root,'dist',path),'utf8')).trim()),`Embedded ${path} must be complete`);
+  for(const path of ['LICENSE','THIRD-PARTY-NOTICES.txt'])assert(notices.includes((await readFile(join(dist,path),'utf8')).trim()),`Embedded ${path} must be complete`);
   const paths=JSON.parse(information(before,['--print-paths']));
   assert.equal(paths.root,before);assert.equal(paths.data,join(before,'.dynamicx'));assert.equal(paths.embedded,true);
   const config=JSON.parse(information(before,['--print-config']));
@@ -96,7 +97,7 @@ try{
   assert.ifError(rejected.error);assert.equal(rejected.status,1,rejected.stderr);assert.match(rejected.stderr,/Payload integrity check failed/);assert.equal(rejected.stdout,'');
   assert.deepEqual(await readdir(damagedDir),[filename],'Tampered executable must not create data');
   assert.deepEqual(await readdir(before),[filename],'Packaging checks must not create data');
-  const buildInfo=JSON.parse(await readFile(join(root,'dist','build-info.json'),'utf8')),bundledTargets=buildInfo.resources?.targets||[];
+  const buildInfo=JSON.parse(await readFile(join(dist,'build-info.json'),'utf8')),bundledTargets=buildInfo.resources?.targets||[];
   assert.deepEqual(buildInfo.packaging,{format:2,compression:'Brotli',integrity:'SHA-256',encryption:false,signature:false,javascript:'minified',wasm:'exact-compiled',sourceMaps:false});
   assert.equal(buildInfo.protection,undefined);
   if(bundledTargets.length){
@@ -125,6 +126,7 @@ try{
   assert.equal(toolNames.size,tools.length,'MCP tool names must be unique');
   assert(tools.every(tool=>tool.inputSchema.type==='object'),'MCP tools must expose object schemas');
   for(const name of ['project_create','project_stats','project_validate','shape_box','block_set','nbt_container','export_structure','export_world','asset_library','reference_image','resource_block','dry_run','dry_run_inspect','dry_run_cancel'])assert(toolNames.has(name),`Missing MCP tool: ${name}`);
+  assert.equal(tools.find(tool=>tool.name==='dry_run').inputSchema.properties.requirePlugin?.type,'boolean');
 
   assert((await client.readResource({uri:'dynamicx://guide'})).contents.length>0);
   const html=await(await get(base,'/')).text();assert.match(html,/<title>DynamicX/);

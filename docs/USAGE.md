@@ -140,11 +140,11 @@ Java `dry_run` 使用已安装且版本完全一致的 Forge / NeoForge 专用�
 
 ## 预览、标注与复用
 
-WebUI 为人类提供单一可收起右侧栏、项目选择与双铭牌（施工状态 `WORKING` / `IDLE` / `INACTIVE` + 四舍五入紧凑方块数如 `1.1K` / `1M`）、无字图标播放/暂停按钮、单块与区域标记、只读方块检查、项目 / 全局资产库、Addon 状态、参考图并排或透明叠加对照。建造、版本选择、NBT 编辑和导出通过 MCP 完成。
+WebUI 为人类提供单一可收起右侧栏、项目选择与双铭牌（施工状态 `WORKING` / `IDLE` / `INACTIVE` + 四舍五入紧凑方块数如 `1.1K` / `1M`）、底栏播放/停止按钮、单块与区域标记、只读方块检查、项目 / 全局资产库、Addon 状态、参考图并排或透明叠加对照。建造、版本选择、NBT 编辑和导出通过 MCP 完成。
 
 施工状态基于关联到该项目的活跃 MCP 会话：15 秒内有针对该项目的 MCP 请求显示 `WORKING`，超过 15 秒无新请求但会话心跳仍存活（45 秒租约）显示 `IDLE`，无关联活跃会话显示 `INACTIVE`。状态变更通过轻量 SSE 事件局部刷新，不会触发完整场景重载。
 
-点击无字播放/暂停按钮可在 Three.js 视口中预览官方序列帧动态材质（如水流、岩浆）、矿车沿连通铁轨往返运动与带 `Motion` NBT 的实体示意位移。Bedrock 电路项目可请求 `dry_run` 取得真实服务器观测，前提是本机已经安装匹配运行时；没有运行时会报错，不回退逻辑 mock。材质和实体示意动画本身不运行游戏物理；有限位置采样也不是完整世界状态回放。预览和隔离运行均不修改保存的项目。
+底栏播放是 WebUI 唯一的演练入口。点击后按当前项目修订启动真实服务器任务（40 个自然刻，默认不导入实体），再次点击停止并取消。切换项目会取消原任务。底栏可展开查看运行来源、方块状态、原始事件 / NBT 与日志。视口动画仅在对应修订的服务端运行期间显示，不是完整世界回放。缺失服务器或插件时显示错误，不回退到本地模拟。
 
 无 WebGL 时使用同样官方纹理的等角预览，支持平移、缩放、旋转、剖层与选取；部分非立方体形状简化，最多显示 40000 个表面方块，不支持材质/实体动态与逻辑回放预览。它不改变项目数据。
 
@@ -180,11 +180,11 @@ NBT 使用 `{type,value}`，以下为 Bedrock 示例（Java 使用上一节的�
 
 ## 真实服务器 Dry-run
 
-`dry_run` 捕获项目修订，导出世界，再复制已安装的匹配专用服务器到操作系统临时目录，使用独立端口、独立世界和本次任务拥有的进程实际执行。Bedrock 通过 LeviLamina 原生插件的认证 IPC 提交命令并读取方块；Java Forge / NeoForge 通过 RCON 保留命令输出、游戏时间和有限位置断言/NBT 观测。原服务端目录不会被启动，原世界不会被复制或改写；运行结束、超时或取消后清理本次临时副本，不回写项目。
+`dry_run` 捕获项目修订，导出世界，再复制已安装的匹配专用服务器到操作系统临时目录，使用独立端口、独立世界和本次任务拥有的进程实际执行。Bedrock 通过 LeviLamina 原生插件的认证 IPC 提交命令并读取方块；Java Forge / NeoForge 通过本机 RCON 传输命令和插件请求，模组在游戏线程直接读取游戏时间、方块注册名、属性与方块实体 SNBT。原服务端目录不会被启动，原世界不会被复制或改写；运行结束、超时或取消后清理本次临时副本，不回写项目。
 
 ### 安装发现与配置
 
-先使用 WebUI 引导安装服务端，或提供自己已完整安装的服务端目录。默认发现 `.dynamicx-res/servers/bedrock/bds-ll` 与 `.dynamicx-res/servers/java/` 下的非隐藏子目录；`DYNAMICX_RES_ROOT` 可覆盖资源根目录。服务启动时读取安装信息，新增或修改安装后重启服务。
+先使用 WebUI 引导安装服务端，或提供自己已完整安装的服务端目录。默认发现 `.dynamicx-res/servers/bedrock/bds-ll` 与 `.dynamicx-res/servers/java/` 下的非隐藏子目录；`DYNAMICX_RES_ROOT` 可覆盖资源根目录。无显式来源时也检查 `.local/runtimes/bedrock-bds-1.26.60.6-ll-26.60.13`。每次发起任务时刷新安装信息。
 
 `DYNAMICX_RUNTIME_SOURCES` 可显式覆盖发现目录，值为 JSON 路径数组，或以平台路径分隔符分隔的路径列表（Windows 为 `;`，Unix 为 `:`）。兼容单数别名 `DYNAMICX_RUNTIME_SOURCE`，复数优先。相对路径以应用根目录为基准。Windows PowerShell 示例：
 
@@ -209,20 +209,26 @@ $env:DYNAMICX_RUNTIME_SOURCES = '[".dynamicx-res/servers/bedrock/bds-ll"]'
 }
 ```
 
-该目录还须有匹配的 BDS、`mods/LeviLamina/LeviLamina.dll`、加载器 `manifest.json` 与 DynamicX 原生插件。Bedrock 的可执行文件和插件必须位于安装目录内，路径不能逃逸或指向符号链接；上例只适用于实际安装了对应版本及 Windows 组件的目录。
+当前 BDS 插件面向 Windows x64 的 BDS 1.26.60.6 + LeviLamina 26.60.13。安装目录须包含匹配的可执行文件、`mods/LeviLamina/LeviLamina.dll` 和加载器清单。将 `DynamicXBedrockRehearsal.dll` 与同一构建的 `manifest.json`（0.2.0）放在 `DYNAMICX_REHEARSAL_PLUGIN_DIR` 指定的目录，或使用内嵌插件、源码构建目录 `native/bedrock-rehearsal/bin/DynamicXBedrockRehearsal`、服务器已安装的同名插件。外部插件只在临时副本内加载，不能用旧版 DLL 配新版清单。
 
-Java manifest 使用 `kind:"java"`、精确 `gameVersion`，以及安装器生成的直接 `launch` 配置。`launch.command` 为 Java 可执行文件绝对路径、安装内路径，或经 PATH 解析的 `java` / `java.exe`；`launch.args` 包含安装器生成的 `@libraries/...` 参数文件，并保留 JVM 参数、加载器入口和 `nogui`。只能省略 `cwd` 或设为 `"."`，不接受 `.cmd` / `.bat` / `.ps1` / `.sh` 包装脚本。Forge 1.20.1 使用 Java 17，NeoForge 1.21.1 使用 Java 21；Mod 与其依赖须实际安装在服务端内，不从材质资源导入中生成。安装引导及隔离 Java 副本继续自动写入 `eula=true`，无需额外确认开关；使用者仍须遵守 Minecraft EULA。
+Java manifest 使用 `kind:"java"`、精确 `gameVersion`、`loader` 和 `loaderVersion`（例如 `neoforge` 和 `21.1.268`），以及安装器生成的直接 `launch` 配置。`launch.command` 为 Java 可执行文件绝对路径、安装内路径，或经 PATH 解析的 `java` / `java.exe`；`launch.args` 包含安装器生成的 `@libraries/...` 参数文件，并保留 JVM 参数、加载器入口和 `nogui`。只能省略 `cwd` 或设为 `"."`，不接受 `.cmd` / `.bat` / `.ps1` / `.sh` 包装脚本。Forge 1.20.1 使用 Java 17，NeoForge 1.21.1 使用 Java 21；Mod 与其依赖须实际安装在服务端内，不从材质资源导入中生成。安装引导及隔离 Java 副本继续自动写入 `eula=true`，无需额外确认开关；使用者仍须遵守 Minecraft EULA。
 
+Java 观测模组按加载器分别构建，不能互换：
+
+- NeoForge 1.21.1（JDK 21）：`npm run build:plugin:neoforge -- "已安装的 NeoForge 服务端目录"`，使用安装器生成的 `libraries` 编译 `dynamicx-rehearsal-neoforge-1.21.1.jar`。
+- Forge 1.20.1（JDK 17、Gradle 8）：`npm run build:plugin:forge`，使用 ForgeGradle 生成生产映射的 `dynamicx-rehearsal-forge-1.20.1.jar`。
+
+产物位于 `native/java-rehearsal/build/libs`。也可用 `DYNAMICX_JAVA_PLUGIN_DIR` 指定产物目录。引导中的“演练插件”会为所选版本的受管 Java 安装暂存 JAR；外部安装可在 `mods` 中放置对应文件，或由程序复制到临时副本。`npm run build:binary` 只内嵌打包时已有的自有插件，不含 Minecraft、Java 或加载器。安装就绪与握手成功是两件事。
 `GET /api/status` 的 `dryRun.profiles` 提供发现的版本、加载器和运行文件 SHA-256，`dryRun.diagnostics` 提供缺失组件诊断。没有匹配安装时返回 `RUNTIME_UNAVAILABLE`；不会启动占位程序，也不会用旧子集模拟成功结果。安装 manifest 和摘要用于选择与核对本机组件，不是来源认证；只应使用可信的服务器、Mod 和插件。回环端口、空白名单、临时目录与进程所有权是防误用边界，不是操作系统级代码沙箱，也不保证原生服务器及 Mod 无法联网；需要完整网络隔离时由使用者配置防火墙或容器等系统边界。
 
 ### 调用、检查与取消
 
-- `dry_run`：必填 `projectId`，`ticks` 为 1..1200（默认 40），`timeoutMs` 为 1000..300000（默认 180000）。可传 `expectedUpdatedAt` 固定项目修订，或用 `profileId` 选择已发现的匹配安装。
+- `dry_run`：必填 `projectId`，`ticks` 为 1..1200（默认 40），`timeoutMs` 为 1000..300000（默认 180000）。可传 `expectedUpdatedAt` 固定项目修订，或用 `profileId` 选择已发现的匹配安装。 WebUI 固定发送 `requirePlugin:true`；API 调用方也可指定该参数以强制校验插件、版本、进程和会话。若仅有普通 Java RCON 则返回 `RUNTIME_PLUGIN_REQUIRED`。
 - `commands:[{tick,command}]` 在相对游戏刻执行实际命令；`inputs:[{pos,powered,tick}]` 将已有拉杆、按钮或红石块输入转换为实际 `setblock` 命令。两类合计最多 256 项，`tick` 必须小于请求刻数。按钮复位需要显式时序输入，不能把输入视作玩家交互的精确复刻。
 - `observe` 最多指定 64 个方块坐标，省略时观察项目最前面的至多 64 个方块。返回实际采样，不伪造未知方块、功率或完整事件流。`includeEntities` 默认 false；导入实体或执行影响实体的命令前，调用方须取得对话授权。
 - `wait:false` 立即返回持久化 `runId`；`dry_run_inspect {projectId,runId,afterSequence,limit,logOffset}` 分页读取事件和有界日志，记录跨服务重启保留。`dry_run_cancel {projectId,runId}` 取消该项目任务，只停止其拥有的隔离服务器，不影响其他实例。长任务不会占用全局编辑队列。
 
-服务器按自然游戏刻运行，不提供暂停/步进或确定性回放；请求刻偏移与实际执行刻均保留，不能承诺精确墙钟时序。结果 `fidelity:"runtime"`、`simulatedTicks:0` 表示证据来自实际运行；`authoritative:false` 表示有限观测不构成所有机制通过的认证。`executionStatus` / `status` 的 `completed` 只表示执行结束，须同时检查观测完整性、命令输出、`blockObservation`、日志和运行来源。Java 当前保留已知状态断言及方块实体输出，不枚举未知的完整方块状态。
+服务器按自然游戏刻运行，不提供暂停/步进或确定性回放；请求刻偏移与实际执行刻均保留，不能承诺精确墙钟时序。结果 `fidelity:"runtime"`、`simulatedTicks:0` 表示证据来自实际运行；`authoritative:false` 表示有限观测不构成所有机制通过的认证。`executionStatus` / `status` 的 `completed` 只表示执行结束，须同时检查观测完整性、命令输出、`blockObservation`、日志和运行来源。Java 的 `java-plugin` 样本来自真实方块；`java-rcon` 表示普通命令输出或非强制调用下的兼容断言。
 
 ## 导出限制
 

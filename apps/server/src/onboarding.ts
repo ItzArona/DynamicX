@@ -19,6 +19,8 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tls from "node:tls";
 import yauzl from "yauzl";
+import { embeddedAsset } from "./runtime.js";
+import { javaPluginBytes, javaPluginName } from "./runtime-server/plugins.js";
 import type { Resources } from "./resources.js";
 import {
   BEDROCK_VERSIONS,
@@ -1304,11 +1306,21 @@ export class OnboardingManager {
           Array.isArray(manifest?.launch?.args) &&
           manifest.launch.args.includes(`@${layout!.argsFile}`) &&
           readFileSafe(join(dir, "eula.txt")) === "eula=true\n";
+        let pluginsReady = false;
+        if (launchReady) {
+          try {
+            pluginsReady = Boolean(javaPluginBytes(this.root, c.version, dir));
+          } catch {
+            // A linked, malformed or wrong-loader JAR is not an installed observer.
+          }
+        }
         return {
           state: (launchReady ? "ready" : "partial") as OnboardingItemState,
           label: `Java ${c.loader} ${c.version}`,
           detail: launchReady
-            ? "Installer completed; launch files and libraries verified. Server has not been started; Java rehearsal plugin is not installed."
+            ? pluginsReady
+              ? "Java rehearsal mod installed. Playback will verify its live handshake."
+              : "Java launch files verified. Install a matching rehearsal mod or supply its build for the isolated copy."
             : "Incomplete or unmanaged installation; installer JAR / JSON markers alone are not ready.",
           versions: [c.version],
           path: dir,
@@ -1319,8 +1331,8 @@ export class OnboardingManager {
           id: c.id,
           version: c.version,
           loader: c.loader,
-          pluginsReady: false,
-          pluginsInstalled: false,
+          pluginsReady,
+          pluginsInstalled: pluginsReady,
           legacyDetected: false,
         };
       });
@@ -2104,7 +2116,7 @@ export class OnboardingManager {
         "Installed launch files and libraries; runtime not started or verified";
       this.appendLog(
         job,
-        `Installed Java server at ${serverDir}; Java plugin remains unavailable.`
+        `Installed Java server at ${serverDir}; playback verifies the plugin in a private copy.`
       );
     } catch (error) {
       await rm(staging, { recursive: true, force: true }).catch(() => {});
@@ -2186,6 +2198,47 @@ export class OnboardingManager {
     this.appendLog(job, `Prepared Bedrock server directory at ${serverDir}`);
   }
 
+  private async provisionJavaPlugin(job: OnboardingJob, signal: AbortSignal) {
+    const { version } = job;
+    const loader = targetInfo(version).loader;
+    const dir = join(this.resRoot, "servers", "java", loader + "-" + version);
+    if (!pathPresent(dir)) return "Java server not installed";
+    const manifestPath = join(dir, "dynamicx-server.json");
+    assertNoLinks(manifestPath);
+    const meta = readJsonSafe(manifestPath);
+    if (meta?.managedBy !== "dynamicx-onboarding" || !meta.jobId || !meta.installed ||
+        meta.loader !== loader || meta.minecraftVersion !== version ||
+        !javaLayout(dir, loader, meta.loaderVersion, version))
+      throw new Error("Refusing to modify an unmanaged or incomplete Java server");
+    assertOwnedServer(dir, meta.jobId);
+    const mods = join(dir, "mods");
+    const name = javaPluginName(version);
+    const destination = join(mods, name);
+    assertNoLinks(destination);
+    const installed = javaPluginBytes(this.root, version, dir);
+    const bytes = javaPluginBytes(this.root, version);
+    if (!bytes) {
+      if (installed) return "Java rehearsal mod already installed";
+      if (process.env.DYNAMICX_JAVA_PLUGIN_DIR?.trim())
+        throw new Error("DYNAMICX_JAVA_PLUGIN_DIR is missing " + name);
+      return "Java rehearsal mod not built: " + name;
+    }
+    if (installed?.equals(bytes)) return "Java rehearsal mod already installed";
+    checkCancelled(signal);
+    await mkdir(mods, { recursive: true });
+    const staging = join(mods, ".dynamicx-" + randomUUID() + ".tmp");
+    try {
+      await writeFile(staging, bytes, { flag: "wx" });
+      checkCancelled(signal);
+      assertOwnedServer(dir, meta.jobId);
+      assertNoLinks(destination);
+      renameSync(staging, destination);
+    } finally {
+      await rm(staging, { force: true });
+    }
+    return "Installed Java rehearsal mod: " + name;
+  }
+
   private async provisionPlugins(
     job: OnboardingJob,
     step: OnboardingStep,
@@ -2244,7 +2297,18 @@ export class OnboardingManager {
 
     let copiedDll = false;
     let copiedManifest = false;
+    if (!configuredPluginDir) {
+      const prefix = "plugins/" + BEDROCK_LL_PLUGIN_NAME + "/";
+      const dll = embeddedAsset(prefix + BEDROCK_LL_PLUGIN_DLL);
+      const descriptor = embeddedAsset(prefix + BEDROCK_LL_PLUGIN_MANIFEST);
+      if (dll && descriptor) {
+        await writeFile(join(bdsPluginDir, BEDROCK_LL_PLUGIN_DLL), dll);
+        await writeFile(join(bdsPluginDir, BEDROCK_LL_PLUGIN_MANIFEST), descriptor);
+        copiedDll = copiedManifest = true;
+      }
+    }
     for (const candidateDir of artifactDirCandidates) {
+      if (copiedDll) break;
       assertNoLinks(candidateDir);
       if (pathPresent(candidateDir) && !lstatSync(candidateDir).isDirectory()) {
         throw new Error(
@@ -2358,16 +2422,11 @@ export class OnboardingManager {
       "utf8"
     );
 
-    // No Java rehearsal mod is implemented; never write a JSON marker as a plugin.
-    this.appendLog(
-      job,
-      "Java rehearsal plugin is unavailable; pluginsReady remains false."
-    );
-
     checkCancelled(signal);
-    step.detail = copiedDll
-      ? "Staged Bedrock DLL and manifest; Java plugin is not available"
-      : "Staged Bedrock plugin manifest only (DLL not built); Java plugin is not available";
+    const java = await this.provisionJavaPlugin(job, signal);
+    checkCancelled(signal);
+    step.detail = (copiedDll ? "Staged Bedrock DLL and manifest" :
+      "Staged Bedrock plugin manifest only (DLL not built)") + "; " + java;
     this.appendLog(job, step.detail);
   }
 

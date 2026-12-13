@@ -9,6 +9,7 @@ import type {
 import { cloneJson } from "../rehearsal/validation.js";
 import { discoverRuntimes } from "./config.js";
 import { RuntimeInstance } from "./instance.js";
+import { pluginProfile } from './plugins.js';
 import { MAX_JAVA_RCON_COMMAND_BYTES } from "./rcon.js";
 import { writeRuntimeEvidence } from "./evidence.js";
 import {
@@ -67,12 +68,17 @@ export function planRuntimeScenario(context: RunnerContext, project: Project) {
         "observe",
         "timeoutMs",
         "includeEntities",
+        'requirePlugin',
       ].includes(key)
     )
       throw runtimeError(
         "INVALID_SCENARIO",
         `Unknown runtime scenario field: ${key}`
       );
+  if (scenario.requirePlugin !== undefined && typeof scenario.requirePlugin !== 'boolean')
+    throw runtimeError('INVALID_SCENARIO', 'requirePlugin must be boolean');
+  if (scenario.requirePlugin && !pluginProfile(context.profile))
+    throw runtimeError('RUNTIME_PLUGIN_REQUIRED', 'Playback requires a server plugin');
   const ticks = integer(scenario.ticks ?? 40, 1, 1200, "ticks");
   const timeoutMs = integer(
     scenario.timeoutMs ?? 180000,
@@ -206,8 +212,9 @@ function actualTick(value: unknown): number {
 async function javaTick(
   instance: RuntimeInstance,
   signal: AbortSignal
-): Promise<{ tick: number; output: string }> {
+): Promise<{ tick: number; output: string | JsonObject }> {
   instance.assertAlive();
+  if (instance.javaPlugin) return instance.javaPlugin.tick(signal);
   const output = await instance.rcon!.command("time query gametime", signal);
   const match = /\btime is (\d+)\b/i.exec(output);
   if (!match)
@@ -291,6 +298,10 @@ async function javaBlocks(
   const observations: JsonValue[] = [];
   for (const pos of positions) {
     checkAborted(signal);
+    if (instance.javaPlugin) {
+      observations.push(await instance.javaPlugin.block(pos, signal));
+      continue;
+    }
     const before = await javaTick(instance, signal),
       coords = `${pos.x} ${pos.y} ${pos.z}`;
     const expected = project.blocks.find(
@@ -451,6 +462,9 @@ export async function createRuntimeBackend(
           runtimeSecret = instance.token;
           await context.phase("loading");
           await instance.start(signal);
+          if (context.input.scenario.requirePlugin && (!instance.handshake ||
+              (installed.profile.kind === 'java' && !instance.javaPlugin)))
+            throw runtimeError('RUNTIME_PLUGIN_REQUIRED', 'No live plugin handshake');
           await loadArea(
             instance,
             project,
@@ -471,7 +485,15 @@ export async function createRuntimeBackend(
             );
             const initial = await javaTick(instance, signal);
             baseline = initial.tick;
-            const blockObservation: JsonObject = {
+            const plugin = instance.javaPlugin;
+            const source = plugin ? 'java-plugin' : 'java-rcon';
+            const blockObservation: JsonObject = plugin ? {
+              status: 'requested-terminal-samples',
+              requestedPositions: scenario.observe.length,
+              supported: ['block-type', 'block-properties', 'block-entity-snbt'],
+              unsupported: ['full-entity-event-stream', 'automatic-mechanism-verdict'],
+              sampling: 'sequential-start-and-terminal-not-atomic',
+            } : {
               status: "partial",
               requestedPositions: scenario.observe.length,
               supported: [
@@ -485,7 +507,8 @@ export async function createRuntimeBackend(
               sampling: "sequential-start-and-terminal-not-atomic",
             };
             await emit(0, "initial", "keyframe", {
-              source: "java-rcon",
+              source,
+              ...(plugin ? { handshake: cloneJson(instance.handshake) } : {}),
               runtimeTick: baseline,
               tickEvidence: initial.output,
               observations: initialBlocks,
@@ -495,8 +518,10 @@ export async function createRuntimeBackend(
               worldNotes: world.notes ?? [],
               limitations: [
                 "Natural ticks; commands and sequential observations are not atomic with tick boundaries.",
-                "RCON observes expected-state assertions and block entity NBT, not a complete game-event stream.",
-                "A failed expected-state assertion does not identify the current block.",
+                ...(plugin ? [] : [
+                  'RCON observes expected-state assertions and block entity NBT, not a complete game-event stream.',
+                  'A failed expected-state assertion does not identify the current block.',
+                ]),
                 "No automatic assertion verdict or deterministic replay.",
               ],
             });
@@ -550,7 +575,7 @@ export async function createRuntimeBackend(
             );
             end = await javaTick(instance, signal);
             final = {
-              source: "java-rcon",
+              source,
               startTick: baseline,
               endTick: end.tick,
               observedTicks: end.tick - baseline,
@@ -565,7 +590,8 @@ export async function createRuntimeBackend(
               ],
               blockObservation,
               limitations: [
-                "Only expected-state assertions and block entity NBT output are sampled; current unknown block states are never invented.",
+                plugin ? 'Plugin observations sample requested positions sequentially, not a complete event stream.' :
+                  'Only expected-state assertions and block entity NBT output are sampled; current unknown block states are never invented.',
                 "Command output is retained verbatim; generic command success cannot be inferred reliably.",
               ],
             };

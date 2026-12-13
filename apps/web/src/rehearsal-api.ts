@@ -66,6 +66,7 @@ export async function startRuntimeRun(project: Project) {
     inputs: [],
     wait: false,
     includeEntities: false,
+    requirePlugin: true,
   });
   return requireRuntime(result, project.id);
 }
@@ -162,6 +163,12 @@ export function mergeRuntimePage(
   );
   return {
     ...page,
+    // Inspect returns page-local metrics, including zero on later log-only pages.
+    observedTicks: Math.max(prior?.observedTicks ?? 0, page.observedTicks ?? 0),
+    blockObservation:
+      page.blockObservation?.status === "pending" && prior?.blockObservation
+        ? prior.blockObservation
+        : page.blockObservation,
     trace: trace.slice(-1000),
     commands: commands.slice(-500),
     events: events.slice(-1000),

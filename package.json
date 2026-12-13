@@ -11,6 +11,8 @@
   ],
   "scripts": {
     "build:engine": "cargo build --release -p dynamicx-engine",
+    "build:plugin:neoforge": "node scripts/build-java-plugin.mjs",
+    "build:plugin:forge": "gradle -p native/java-rehearsal reobfJar",
     "build": "npm run build:engine && npm run build -w @dynamicx/server && npm run build -w @dynamicx/web",
     "start": "node apps/server/dist/index.js --http",
     "mcp": "node apps/server/dist/index.js --stdio",

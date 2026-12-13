@@ -1,0 +1,25 @@
+// Forge 1.20.1 production servers require reobfuscated method names.
+buildscript {
+    repositories {
+        maven { url = 'https://maven.minecraftforge.net/' }
+        mavenCentral()
+    }
+    dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:6.0.54' }
+}
+apply plugin: 'net.minecraftforge.gradle'
+apply plugin: 'java'
+
+group = 'dev.dynamicx'
+version = '1.0.0'
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+minecraft { mappings channel: 'official', version: '1.20.1' }
+repositories { mavenCentral() }
+dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.4.0' }
+sourceSets.main {
+    java.srcDir 'src/forge/java'
+    resources.srcDir 'src/forge/resources'
+}
+jar {
+    archiveFileName = 'dynamicx-rehearsal-forge-1.20.1.jar'
+    finalizedBy 'reobfJar'
+}

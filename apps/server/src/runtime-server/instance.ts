@@ -25,6 +25,13 @@ import { RuntimeIpc } from "./ipc.js";
 import { StringDecoder } from "node:string_decoder";
 import { disableBedrockUploads, redactRuntimeText } from "./privacy.js";
 import { JavaRcon } from "./rcon.js";
+import { JavaPlugin } from "./java-plugin.js";
+import {
+  BDS_OBSERVER,
+  BDS_VERSION,
+  pluginProfile,
+  stagePlugins,
+} from "./plugins.js";
 import {
   checkAborted,
   runtimeError,
@@ -201,6 +208,7 @@ export class RuntimeInstance {
   private cleaned = false;
   ipc?: RuntimeIpc;
   rcon?: JavaRcon;
+  javaPlugin?: JavaPlugin;
   handshake?: Record<string, any>;
   private constructor(
     readonly root: string,
@@ -280,6 +288,15 @@ export class RuntimeInstance {
           "RUNTIME_CHANGED",
           "External Java executable changed since discovery"
         );
+      if (installed.pluginFiles?.length) {
+        await stagePlugins(root, installed.pluginFiles);
+        for (const file of installed.pluginFiles)
+          if ((await fileDigest(join(root, file.path))) !== file.sha256)
+            throw runtimeError(
+              "RUNTIME_CHANGED",
+              "Plugin changed during staging"
+            );
+      }
       const java = installed.profile.kind === "java",
         worldRoot = java
           ? join(root, "world")
@@ -441,7 +458,22 @@ export class RuntimeInstance {
               "RUNTIME_NOT_READY",
               "Awaiting actual Java startup version and world readiness"
             );
-          this.rcon = await JavaRcon.connect(this.ipcPort, this.token, signal);
+          const rcon = await JavaRcon.connect(this.ipcPort, this.token, signal);
+          try {
+            if (pluginProfile(profile)) {
+              const plugin = new JavaPlugin(rcon, this.sessionId);
+              this.handshake = await plugin.hello(
+                profile,
+                this.child.pid!,
+                signal
+              );
+              this.javaPlugin = plugin;
+            }
+            this.rcon = rcon;
+          } catch (error) {
+            rcon.close();
+            throw error;
+          }
         } else {
           const expected = new RegExp(
             `Version:\\s*${profile.gameVersion.replace(/\./g, "\\.")}\\b`
@@ -468,14 +500,20 @@ export class RuntimeInstance {
             );
             if (
               hello.protocolVersion !== 1 ||
+              hello.executionProtocolVersion !== 1 ||
               hello.bdsVersion !== profile.gameVersion ||
-              hello.pluginName !== "DynamicXBedrockRehearsal" ||
+              hello.loaderVersion !== profile.loader?.version ||
+              hello.pluginName !== BDS_OBSERVER ||
+              hello.pluginVersion !== BDS_VERSION ||
               hello.sessionId !== this.sessionId ||
-              hello.capabilities?.loopbackGuard !== true
+              hello.processId !== this.child.pid ||
+              hello.capabilities?.loopbackGuard !== true ||
+              hello.capabilities?.blockObservation !== true ||
+              hello.capabilities?.tickObservation !== true
             )
               throw runtimeError(
                 "RUNTIME_IDENTITY_MISMATCH",
-                "Owned runtime handshake identity or loopback guard does not match installed profile"
+                "Owned BDS process, session, plugin, loader or observation capabilities do not match installed profile"
               );
             if (
               hello.capabilities?.executeCommand !== true ||

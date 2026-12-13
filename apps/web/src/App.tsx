@@ -26,7 +26,8 @@ import { Message } from "./components/Message";
 import { Range } from "./components/Range";
 import { usePresence } from "./components/motion";
 import { OnboardingModal } from "./components/OnboardingModal";
-import { RehearsalPanel } from "./components/RehearsalPanel";
+import { RehearsalDock } from "./components/RehearsalDock";
+import { useRehearsal } from "./use-rehearsal";
 import {
   cancelOnboardingJob,
   fetchOnboardingStatus,
@@ -37,7 +38,7 @@ import {
 function Icon({ name, size = 18 }: { name: string; size?: number }) {
   const paths: Record<string, string> = {
     play: "m8 4 12 8-12 8V4Z",
-    pause: "M8 4v16M16 4v16",
+    stop: "M6 6h12v12H6Z",
     cube: "M12 3 3 8v9l9 5 9-5V8L12 3Zm0 9L3 8m9 4 9-4m-9 4v10M7.5 5.5l9 5",
     fit: "M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5M8 8h8v8H8z",
     close: "m6 6 12 12M6 18 18 6",
@@ -166,7 +167,7 @@ export default function App() {
     [compareMode, setCompareMode] = useState<"off" | "overlay" | "side">("off"),
     [opacity, setOpacity] = useState(45),
     [referenceError, setReferenceError] = useState(false);
-  const [playing, setPlaying] = useState(false);
+
   const [onboardingStatus, setOnboardingStatus] =
       useState<OnboardingStatus | null>(null),
     [onboardingOpen, setOnboardingOpen] = useState(false),
@@ -177,6 +178,8 @@ export default function App() {
   const project = preview?.project,
     reference = references.find((r) => r.id === referenceId),
     selectedRange = range || undefined;
+  const rehearsalProject = project?.id === activeId ? project : null;
+  const rehearsal = useRehearsal(rehearsalProject);
   const chosenProject = projects.find((p) => p.id === activeId);
   const isJavaProject =
     resolveProjectEdition(chosenProject || project) === "java";
@@ -429,9 +432,7 @@ export default function App() {
     setMarkerText("");
     setMode("inspect");
   }, [activeId]);
-  useEffect(() => {
-    setPlaying(false);
-  }, [activeId, project?.id, project?.updatedAt]);
+
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 5000);
@@ -450,9 +451,7 @@ export default function App() {
       setBusy(false);
     }
   };
-  const togglePlayback = () => {
-    if (project) setPlaying((value) => !value);
-  };
+
   const switchProject = (id: string) => {
     void perform(() => loadProject(id));
   };
@@ -730,7 +729,7 @@ export default function App() {
           <div className="model-view">
             <Viewport
               ref={viewport}
-              playing={playing}
+              playing={rehearsal.playing}
               preview={preview}
               selected={selected}
               selectionBox={selectedRange}
@@ -827,15 +826,36 @@ export default function App() {
         <div className="bottom-controls">
           <div className="view-tools" aria-label="预览视角">
             <button
-              className={"playback-button" + (playing ? " active" : "")}
+              className={
+                "playback-button" + (rehearsal.active ? " active" : "")
+              }
               data-testid="preview-playback"
-              aria-label={playing ? "暂停预览动画" : "播放预览动画"}
-              title="仅播放材质与实体动画，不启动服务端；真实演练请使用项目侧栏"
-              aria-pressed={playing}
-              disabled={!project}
-              onClick={togglePlayback}
+              aria-label={
+                rehearsal.starting
+                  ? "正在创建演练"
+                  : rehearsal.cancelling
+                  ? "正在停止演练"
+                  : rehearsal.active
+                  ? "停止演练"
+                  : "开始演练"
+              }
+              title={
+                rehearsal.active
+                  ? "停止并取消本次真实演练"
+                  : "使用 BDS / Java 服务端插件在隔离副本中开始真实演练"
+              }
+              aria-pressed={rehearsal.active}
+              aria-busy={rehearsal.starting || rehearsal.cancelling}
+              disabled={
+                !rehearsalProject || rehearsal.starting || rehearsal.cancelling
+              }
+              onClick={() => void rehearsal.toggle()}
             >
-              <Icon name={playing ? "pause" : "play"} size={17} />
+              {rehearsal.starting || rehearsal.cancelling ? (
+                <span className="spinner" />
+              ) : (
+                <Icon name={rehearsal.active ? "stop" : "play"} size={17} />
+              )}
             </button>
             <span className="tool-divider" />
             <button onClick={() => viewport.current?.view("perspective")}>
@@ -908,12 +928,13 @@ export default function App() {
               {project.entities.length > 2000 ? "（仅预览前 2K）" : ""}
             </span>
           )}
-          {project && playing && (
-            <span title="实体使用示意模型；轨道运动、速度及流体贴图仅为视觉预览，不模拟碰撞、动力或流体传播">
-              动画仅供预览 · 不等于真实演练
-            </span>
-          )}
+          {rehearsal.active && <span>真实服务端演练 · 隔离副本</span>}
         </div>
+        <RehearsalDock
+          key={activeId}
+          project={rehearsalProject}
+          controller={rehearsal}
+        />
       </main>
       <div className="sidebar-shell" data-open={sidebarOpen}>
         <aside
@@ -958,15 +979,7 @@ export default function App() {
                 ]}
               />
             </div>
-            {section(
-              "真实服务端演练",
-              <RehearsalPanel
-                key={activeId}
-                project={project?.id === activeId ? project : null}
-              />,
-              undefined,
-              true
-            )}
+
             {section(
               "位置标记",
               <>

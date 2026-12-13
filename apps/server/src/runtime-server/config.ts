@@ -4,6 +4,11 @@ import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { deepFreeze } from "../rehearsal/validation.js";
 import { isJava, targetInfo } from "../types.js";
+import { JAVA_OBSERVER, JAVA_OBSERVER_VERSION } from "./java-plugin.js";
+import {
+  BDS_OBSERVER, BDS_VERSION, bedrockBundle, javaPluginBytes, javaPluginName,
+  pluginFile, validateBedrockPlugin, type PluginFile,
+} from "./plugins.js";
 import type { RuntimeProfile } from "../rehearsal/types.js";
 import {
   checkAborted,
@@ -210,7 +215,7 @@ async function resolveJavaCommand(
     "Java executable was not found in PATH; configure an absolute launch.command"
   );
 }
-async function installed(source: string): Promise<InstalledRuntime> {
+async function installed(source: string, root: string): Promise<InstalledRuntime> {
   source = resolve(source);
   const info = await lstat(source);
   if (!info.isDirectory() || info.isSymbolicLink())
@@ -313,6 +318,8 @@ async function installed(source: string): Promise<InstalledRuntime> {
   await regularFile(command);
   const runtimeSha = await fileDigest(command);
   const artifacts: { path: string; sha256: string }[] = [];
+  const pluginFiles: PluginFile[] = [];
+  let javaMod = false;
   let observerSha = runtimeSha,
     identitySha = runtimeSha,
     content: InstalledRuntime["content"],
@@ -320,13 +327,11 @@ async function installed(source: string): Promise<InstalledRuntime> {
   if (commandRelative)
     artifacts.push({ path: relative(source, command), sha256: runtimeSha });
   if (!java) {
-    const plugin = childPath(
-      source,
-      meta.plugin ??
-        "mods/DynamicXBedrockRehearsal/DynamicXBedrockRehearsal.dll"
-    );
-    await regularFile(plugin);
-    observerSha = await fileDigest(plugin);
+    const base = 'mods/' + BDS_OBSERVER + '/';
+    const dll = base + BDS_OBSERVER + '.dll';
+    const manifest = base + 'manifest.json';
+    if (meta.plugin && childPath(source, meta.plugin) !== join(source, dll))
+      throw runtimeError('INVALID_PLUGIN', 'Expected the LeviLamina DynamicX rehearsal mod layout');
     const loaderFile = childPath(source, "mods/LeviLamina/LeviLamina.dll");
     await regularFile(loaderFile);
     const loaderMeta = await jsonFile(
@@ -339,10 +344,25 @@ async function installed(source: string): Promise<InstalledRuntime> {
       ),
       sha256: await fileDigest(loaderFile),
     };
-    artifacts.push(
-      { path: relative(source, plugin), sha256: observerSha },
-      { path: relative(source, loaderFile), sha256: loader.sha256 }
-    );
+    if (loaderMeta.name !== loader.name || loaderMeta.version !== loader.version)
+      throw runtimeError('INVALID_PLUGIN', 'LeviLamina version differs from the installation manifest');
+    artifacts.push({ path: relative(source, loaderFile), sha256: loader.sha256 });
+    const bundle = bedrockBundle(root);
+    if (bundle) {
+      validateBedrockPlugin(bundle.descriptor, version, loader.version);
+      pluginFiles.push(pluginFile(dll, bundle.binary), pluginFile(manifest, bundle.descriptor));
+      observerSha = pluginFiles[0].sha256;
+    } else {
+      const plugin = childPath(source, dll);
+      const descriptor = childPath(source, manifest);
+      await regularFile(plugin);
+      await regularFile(descriptor);
+      const bytes = await readFile(descriptor);
+      validateBedrockPlugin(bytes, version, loader.version);
+      observerSha = await fileDigest(plugin);
+      artifacts.push({ path: dll, sha256: observerSha },
+        { path: manifest, sha256: createHash('sha256').update(bytes).digest('hex') });
+    }
   } else {
     const declaredLoader =
       typeof meta.loader === "string" ? meta.loader : meta.loader?.name;
@@ -459,6 +479,19 @@ async function installed(source: string): Promise<InstalledRuntime> {
       // Loader identity covers its entire retained distribution, not just @argfiles.
       sha256: distributionSha,
     };
+    if (loader.version.startsWith(target.loaderLine + '.')) {
+      const path = 'mods/' + javaPluginName(version);
+      const existing = snapshot.artifacts.find(item => item.path === path);
+      const bytes = javaPluginBytes(root, version, existing ? source : undefined);
+      if (bytes) {
+        const jar = pluginFile(path, bytes);
+        if (existing && jar.sha256 !== existing.sha256)
+          throw runtimeError('RUNTIME_CHANGED', 'Java rehearsal plugin changed during discovery');
+        if (!existing) pluginFiles.push(jar);
+        observerSha = jar.sha256;
+        javaMod = true;
+      }
+    }
   }
   const profile: RuntimeProfile = deepFreeze({
     id: `${kind}-${version}-${identitySha.slice(0, 12)}-${observerSha.slice(
@@ -477,10 +510,8 @@ async function installed(source: string): Promise<InstalledRuntime> {
     },
     loader,
     observer: {
-      name: java
-        ? "Java RCON command observations"
-        : "DynamicXBedrockRehearsal",
-      version: "1",
+      name: java ? (javaMod ? JAVA_OBSERVER : 'Java RCON command observations') : BDS_OBSERVER,
+      version: java ? (javaMod ? JAVA_OBSERVER_VERSION : '1') : BDS_VERSION,
       sha256: observerSha,
     },
     capabilities: {
@@ -500,6 +531,7 @@ async function installed(source: string): Promise<InstalledRuntime> {
     args: [...args],
     profile,
     artifacts,
+    pluginFiles,
     content,
   };
 }
@@ -531,6 +563,9 @@ export async function discoverRuntimes(
       } else sources = env.split(delimiter).filter(Boolean);
     } else {
       sources = [join(resRoot, "servers", "bedrock", "bds-ll")];
+      const local = join(root, '.local', 'runtimes', 'bedrock-bds-1.26.60.6-ll-26.60.13');
+      if (await lstat(join(local, 'dynamicx-bedrock-runtime.json')).then(s => s.isFile(), () => false))
+        sources.push(local);
       try {
         for (const entry of await readdir(join(resRoot, "servers", "java"), {
           withFileTypes: true,
@@ -546,7 +581,7 @@ export async function discoverRuntimes(
     diagnostics: string[] = [];
   for (const source of [...new Set(sources)]) {
     try {
-      const runtime = await installed(resolve(root, source));
+      const runtime = await installed(resolve(root, source), root);
       if (!runtimes.some((item) => item.profile.id === runtime.profile.id))
         runtimes.push(runtime);
     } catch (error) {

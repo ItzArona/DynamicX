@@ -62,7 +62,7 @@ Windows 的 `command` 使用 `dynamicx.exe` 绝对路径。路径与端口选项
 ## 功能与边界
 
 - 方块朝向、区域变换、几何与地形生成、分页查询（`block_query`）与原子几何批处理（`project_batch`）、有类型 NBT、结构资产复用、Addon / Java Mod 资源、Bedrock `.mcstructure` / `.mcworld` 与 Java `.nbt` / Anvil 世界 `.zip` 导出。
-- 人类在 WebUI 切换项目、查看施工状态铭牌（`WORKING` / `IDLE` / `INACTIVE`）与紧凑方块统计铭牌（如 `1.1K`）、使用无字播放/暂停按钮预览流体/矿车/实体动态与 Bedrock 逻辑回放、标注方块或区域、比较参考图；建造与编辑由 LLM 调用 MCP。
+- 人类在 WebUI 切换项目、查看施工状态铭牌（`WORKING` / `IDLE` / `INACTIVE`）与紧凑方块统计铭牌（如 `1.1K`）、使用底栏播放按钮启动或停止真实服务端演练、查看插件观测、标注方块或区域、比较参考图；建造与编辑由 LLM 调用 MCP。
 - 原版方块优先使用目标版本原生纹理，缺失时仅对无状态原版完整立方体执行保守的 JE/BE 纹理回退（不跨版混用注册表、状态或 NBT）；无 WebGL 时提供同材质的静态等角预览。
 - 实体操作采用对话授权：MCP 提醒调用方取得用户明确同意，服务不设置额外授权按钮或令牌。
 - MCP 工具描述、参数提示、agent instructions、建造指南与服务诊断统一使用英文，WebUI 保持中文。

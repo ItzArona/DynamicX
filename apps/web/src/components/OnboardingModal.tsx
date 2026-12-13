@@ -532,10 +532,10 @@ export function OnboardingModal({
                   onChange={(e) => setInstallPlugins(e.target.checked)}
                 />
                 <div>
-                  <strong>演练插件与补丁</strong>
+                  <strong>演练插件（BDS / NeoForge / Forge）</strong>
                   <small>
-                    仅暂存已有 Bedrock DLL；仅有清单不算插件就绪。Java
-                    演练插件尚未实现，始终显示未就绪。
+                    为受管服务端安装匹配版本的 DLL 或
+                    JAR。底栏播放时在隔离副本中验证插件并读取方块状态，安装成功不代表握手通过。
                   </small>
                 </div>
               </label>

@@ -1,0 +1,123 @@
+.rehearsal-dock {
+  position: absolute;
+  z-index: 12;
+  left: 24px;
+  right: 24px;
+  bottom: 100px;
+  border: 1px solid #c9d9e5;
+  border-radius: 8px;
+  background: #f5f9fcf5;
+  box-shadow: 0 8px 28px #20354c14;
+  color: #526d83;
+  font-size: 11px;
+  max-height: calc(100% - 170px);
+  overflow: auto;
+}
+.rehearsal-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  min-height: 38px;
+}
+.rehearsal-summary > span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  color: #28745d;
+}
+.rehearsal-summary button {
+  margin-left: auto;
+  white-space: nowrap;
+  color: #42688a;
+}
+.rehearsal-engine {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rehearsal-dock[data-status="failed"] .rehearsal-summary > span:first-child,
+.rehearsal-dock[data-status="interrupted"]
+  .rehearsal-summary
+  > span:first-child {
+  color: #a84f3d;
+}
+.rehearsal-summary .status-dot.ready {
+  background: currentColor;
+}
+.view-tools > .playback-button > .spinner {
+  display: inline-block;
+}
+.rehearsal-evidence {
+  max-height: min(50vh, 440px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 14px 14px;
+  display: grid;
+  gap: 10px;
+}
+.rehearsal-evidence p {
+  margin: 0;
+  line-height: 1.65;
+}
+.rehearsal-evidence dl {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 7px;
+  margin: 0;
+}
+.rehearsal-evidence dt {
+  color: #8195a7;
+}
+.rehearsal-evidence dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.rehearsal-evidence details {
+  min-width: 0;
+  border-top: 1px solid #dae4ec;
+  padding-top: 8px;
+}
+.rehearsal-evidence summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-bottom: 6px;
+}
+.rehearsal-evidence pre {
+  max-height: 210px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #eaf0f5;
+  padding: 8px;
+  border-radius: 4px;
+  font-size: 10px;
+}
+.rehearsal-evidence article {
+  margin: 8px 0;
+}
+.rehearsal-dock .runtime-error {
+  color: #a84f3d;
+  background: #fbefe9;
+  padding: 10px 14px;
+  overflow-wrap: anywhere;
+}
+.rehearsal-dock .runtime-error button {
+  margin-left: 10px;
+  text-decoration: underline;
+}
+@media (max-width: 760px) {
+  .rehearsal-dock {
+    left: 12px;
+    right: 12px;
+    bottom: 132px;
+  }
+  .rehearsal-summary {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .rehearsal-engine {
+    max-width: 45%;
+  }
+}

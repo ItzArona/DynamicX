@@ -56,6 +56,7 @@ try {
   await cp(source, copiedSource, { recursive: true, filter: path => path === source || !omit.has(basename(path).toLowerCase()) });
   await cp(dll, join(copiedSource, "mods/DynamicXBedrockRehearsal/DynamicXBedrockRehearsal.dll"));
   await cp(manifest, join(copiedSource, "mods/DynamicXBedrockRehearsal/manifest.json"));
+  process.env.DYNAMICX_REHEARSAL_PLUGIN_DIR = join(copiedSource, 'mods/DynamicXBedrockRehearsal');
   process.env.DYNAMICX_ENGINE = engine;
   process.env.DYNAMICX_RES_ROOT = join(scratch, "res");
   const { Service } = await tsImport("../apps/server/src/service.ts", import.meta.url);
@@ -76,7 +77,7 @@ try {
   const snapshot = await service.store.get(project.id);
   const start = Date.now();
   const run = (await service.call("dry_run", { projectId: project.id, expectedUpdatedAt: snapshot.updatedAt,
-    ticks: 20, wait: false, commands: [
+    ticks: 20, wait: false, requirePlugin: true, commands: [
       { tick: 1, command: "setblock 1 4 0 diamond_block" }, { tick: 19, command: "setblock 0 4 0 emerald_block" },
     ], observe: [0, 1, 2, 3].map(x => [x, 4, 0]),
   })).result;
@@ -113,6 +114,12 @@ try {
   assert.ok(final.trace.filter(event => event.event === "block_observation").every(event => Number.isSafeInteger(event.runtimeTick) && Number.isFinite(Date.parse(event.receivedAt))));
   const finalEvent = final.events.find(event => event.phase === "final");
   const cleanup = finalEvent.payload.cleanup;
+  const hello = final.events.find(event => event.payload.handshake)?.payload.handshake;
+  assert.equal(final.engineProvenance.observer.sha256, nativeSha256);
+  assert.equal(hello.pluginVersion, observer.version);
+  assert.equal(hello.loaderVersion, installed.loader.version);
+  assert.equal(hello.processId, cleanup.pid);
+  assert.equal(hello.capabilities.runScenario, true);
   assert.equal(cleanup.cleaned, true);
   assert.equal(cleanup.exitCode, 0);
   assert.equal(cleanup.forced, false);

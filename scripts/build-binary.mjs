@@ -12,7 +12,8 @@ import { packPayload, openPayload, PAYLOAD_FORMAT } from './protection/payload.m
 import { validateCompiledWasm } from './protection/wasm.mjs';
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const flags=process.argv.slice(2);if(flags.length&&!(flags.length===2&&flags[0]==='--resource-config'))throw new Error('Usage: build-binary.mjs [--resource-config config.json]');
-const out = join(root, 'dist'), work = join(root, 'target/sea'), web = join(root, 'apps/web/dist');
+const out = resolve(root, process.env.DYNAMICX_DIST_DIR || 'dist');
+const work = join(root, 'target/sea'), web = join(root, 'apps/web/dist');
 function run(command, args) {
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit' });
   if (result.error) throw result.error;
@@ -38,6 +39,29 @@ async function collect(directory) {
   }
 }
 await collect(web);
+// Include only our own built observers, never Minecraft, loaders or a server installation.
+async function optionalObserver(path) {
+  try { return await readFile(join(root, path)); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+for (const name of ['dynamicx-rehearsal-neoforge-1.21.1.jar', 'dynamicx-rehearsal-forge-1.20.1.jar']) {
+  const bytes = await optionalObserver('native/java-rehearsal/build/libs/' + name);
+  if (bytes) files.set('plugins/' + name, bytes);
+  else console.warn('External rehearsal mod required:', name);
+}
+if (process.platform === 'win32' && process.arch === 'x64') {
+  const mod = 'DynamicXBedrockRehearsal';
+  const dir = join(root, 'native/bedrock-rehearsal/bin', mod);
+  const dll = await optionalObserver('native/bedrock-rehearsal/bin/' + mod + '/' + mod + '.dll');
+  if (dll) {
+    const descriptor = await readFile(join(dir, 'manifest.json'));
+    const meta = JSON.parse(descriptor.toString());
+    if (meta.name !== mod || meta.entry !== mod + '.dll' || meta.version !== '0.2.0')
+      throw new Error('Expected a matching DynamicX Bedrock DLL and manifest');
+    files.set('plugins/' + mod + '/' + mod + '.dll', dll);
+    files.set('plugins/' + mod + '/manifest.json', descriptor);
+  } else console.warn('External Bedrock rehearsal DLL and manifest required');
+}
 let resourceInfo;
 if(flags.length){const bundle=await collectResourceBundle(resolve(flags[1]));files.set('resources/bundle.zip',bundle.bytes);resourceInfo=bundle.info;}
 if (!files.has('web/index.html')) throw new Error('Build the WebUI before packaging');
@@ -77,6 +101,7 @@ try {
     name: 'DynamicX', version: JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version,
     platform: process.platform, arch: process.arch, node: process.version, bytes: bytes.length, sha256: sum,
     engine: 'Rust WebAssembly', embeddedAssets: files.size, resources: resourceInfo || null,
+    rehearsalPlugins: [...files.keys()].filter(name => name.startsWith('plugins/')).sort(),
     packaging: { format: PAYLOAD_FORMAT, compression: 'Brotli', integrity: 'SHA-256', encryption: false, signature: false, javascript: 'minified', wasm: 'exact-compiled', sourceMaps: false },
   };
   await writeFile(join(out, 'build-info.json'), JSON.stringify(manifest, null, 2) + '\n');

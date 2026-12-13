@@ -1,0 +1,23 @@
+modLoader="javafml"
+loaderVersion="[47,48)"
+license="All rights reserved"
+
+[[mods]]
+modId="dynamicx_rehearsal"
+version="1.0.0"
+displayName="DynamicXJavaRehearsal"
+description="Read-only observations from an owned DynamicX dedicated server copy."
+
+[[dependencies.dynamicx_rehearsal]]
+modId="forge"
+mandatory=true
+versionRange="[47,48)"
+ordering="NONE"
+side="SERVER"
+
+[[dependencies.dynamicx_rehearsal]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1]"
+ordering="NONE"
+side="SERVER"
